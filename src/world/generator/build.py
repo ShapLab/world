@@ -101,7 +101,7 @@ class _Builder:
 
     def resolve(self, text: str) -> str:
         """{{pr:<repo>/<work-id>}} and friends: links to other work, by milestone id (<repo>/<work-id>)."""
-        from world.apps.github.serialize import base_url
+        from world.apps.github.serialize import web
 
         def sub(m: re.Match) -> str:
             kind, mid = m.group(1), m.group(2)
@@ -111,7 +111,7 @@ class _Builder:
             n = numbers[mid]
             if kind.endswith("-url"):
                 repo = mid.split("/")[0]
-                return f"{base_url()}/{self.plan.company.org}/{repo}/{'pull' if kind.startswith('pr') else 'issues'}/{n}"
+                return web(f"{self.plan.company.org}/{repo}/{'pull' if kind.startswith('pr') else 'issues'}/{n}")
             return f"#{n}"
 
         return PLACEHOLDER.sub(sub, text)
