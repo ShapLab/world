@@ -180,11 +180,21 @@ class Arc(Strict):
     themes: list[str] = Field(description="What the team works on and talks about that month")
 
 
+class Customer(Strict):
+    name: str
+    plan: str = Field("", description="What they pay for, e.g. Growth, enterprise trial")
+    since: str = Field("", description="When they started, e.g. 2026-03")
+    contact: str = Field("", description="Who at the customer talks to us, e.g. 'Lena (eng lead)'")
+    ids: list[str] = Field([], description="Stable ids people quote for them, e.g. endpoint or account ids")
+    notes: str = Field("", description="What they use, what they care about, their quirks")
+
+
 class Skeleton(Strict):
     company: CompanyCfg
     people: list[SkPerson]
     repos: list[SkRepo]
     channels: list[SkChannel]
+    customers: list[Customer] = Field([], description="The customers people mention by name, shared by every task")
     arcs: list[Arc]
     agent_channels: list[str]
 

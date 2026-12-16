@@ -90,13 +90,12 @@ def server() -> MCPServer:
         optionally as it stands just before a code task (e.g. code:web:w012)."""
         d = _draft(draft_dir)
         upto = before_task.split(":")[-1] if before_task else None
-        ws = d.workspace(repo, upto=upto)
+        files = d.snapshot(repo, upto=upto)
         if not path:
-            return {"files": sorted(str(p.relative_to(ws)) for p in ws.rglob("*") if p.is_file())}
-        target = (ws / path).resolve()
-        if ws.resolve() not in target.parents or not target.is_file():
+            return {"files": sorted(files)}
+        if path not in files:
             return {"ok": False, "errors": [f"no file {path}"]}
-        return {"path": path, "content": target.read_text(errors="replace")}
+        return {"path": path, "content": files[path]}
 
     @mcp.tool()
     def check_draft(draft_dir: str) -> dict:

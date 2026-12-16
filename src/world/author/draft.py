@@ -41,6 +41,7 @@ from world.author.models import (
     WorldConfig,
     week_bounds,
 )
+from world.author.outline import unknown_code
 from world.generator.plan import Milestone, SlackMessageSpec
 
 PLACEHOLDER = re.compile(r"\{\{(pr|issue|pr-url|issue-url):([\w.-]+)/([\w.-]+)\}\}")
@@ -168,11 +169,15 @@ class Draft:
                 prev = tid
         if sk:
             works = [f"work:{r.name}" for r in cfg.repos]
+            plans = {r.name: self.work(r.name) for r in cfg.repos}
             for ch in sk.channels:
                 if ch.messages_per_week <= 0:
                     continue
                 for w in cfg.weeks():
-                    add(f"slack:{ch.name}:{w}", "slack", f"#{ch.name}, week {w}", [*works, *scen_ids])
+                    # Written after the code up to this week, so people talk about code that exists.
+                    code = [f"code:{repo}:{i.id}" for repo, wp in plans.items() if wp
+                            for i in wp.items if i.week <= w]
+                    add(f"slack:{ch.name}:{w}", "slack", f"#{ch.name}, week {w}", [*works, *scen_ids, *code])
         return out
 
     @staticmethod
@@ -261,6 +266,9 @@ class Draft:
         for c in sk.channels:
             if c.members != "everyone" and not set(c.members) <= set(logins):
                 errors.append(f"channel {c.name}: unknown members {sorted(set(c.members) - set(logins))}")
+        names = [c.name.lower() for c in sk.customers]
+        if len(set(names)) != len(names):
+            errors.append("customers: names must be unique")
         if not set(sk.agent_channels) <= got:
             errors.append(f"agent_channels: unknown {sorted(set(sk.agent_channels) - got)}")
         months = sorted({w[:7] for w in self._days()})
@@ -434,12 +442,10 @@ class Draft:
 
     # ---- code --------------------------------------------------------------------
 
-    def workspace(self, repo: str, upto: str | None = None) -> Path:
-        """The repo's default branch after every merged item before ``upto`` (all if None)."""
-        ws = self.root / ".work" / repo
-        if ws.exists():
-            shutil.rmtree(ws)
-        ws.mkdir(parents=True)
+    def snapshot(self, repo: str, *, upto: str | None = None, until: datetime | None = None) -> dict[str, str]:
+        """The repo's default branch, in memory: every merged item before ``upto`` (all if None)
+        that merged before ``until`` (any time if None)."""
+        files: dict[str, str] = {}
         wp = self.work(repo)
         for item in self.ordered(wp) if wp else []:
             if item.id == upto:
@@ -447,10 +453,46 @@ class Draft:
             m = self.code(repo, item.id)
             if m is None:
                 break
-            if item.merged:
-                for c in m.commits:
-                    _apply(ws, c.files)
+            if not item.merged or not m.commits:
+                continue
+            if until is not None and (m.pr.merged_at if m.pr else m.commits[-1].at) >= until:
+                continue
+            for c in m.commits:
+                for fc in c.files:
+                    _safe_path(fc.path)
+                    if fc.content is None:
+                        files.pop(fc.path, None)
+                    else:
+                        files[fc.path] = fc.content
+        return files
+
+    def workspace(self, repo: str, upto: str | None = None) -> Path:
+        """A working copy of snapshot(repo, upto=upto) on disk, for running tests."""
+        ws = self.root / ".work" / repo
+        if ws.exists():
+            shutil.rmtree(ws)
+        ws.mkdir(parents=True)
+        for path, content in self.snapshot(repo, upto=upto).items():
+            (ws / path).parent.mkdir(parents=True, exist_ok=True)
+            (ws / path).write_text(content)
         return ws
+
+    def corpus(self) -> str:
+        """Everything the company's code and plans name: files, code, branches, commits, PRs, issues."""
+        parts: list[str] = []
+        for r in self.config.repos:
+            wp = self.work(r.name)
+            for item in wp.items if wp else []:
+                parts += [item.title, item.summary]
+                m = self.code(r.name, item.id)
+                if m is None:
+                    continue
+                parts += [m.branch or "", *(c.message for c in m.commits)]
+                parts += [f"{fc.path}\n{fc.content or ''}" for c in m.commits for fc in c.files]
+                for x in (m.issue, m.pr):
+                    if x:
+                        parts += [x.title, x.body]
+        return "\n".join(parts)
 
     def _last_merge(self, repo: str, before: str) -> datetime | None:
         wp, last = self.work(repo), None
@@ -552,6 +594,13 @@ class Draft:
         if sw.channel != channel or sw.week != week:
             errors.append(f"channel/week must be {channel}/{week}")
         errors += self._check_messages(sw.messages, f"#{channel} {week}", lo=lo, hi=hi, channel=channel)
+        corpus = self.corpus()
+        for i, m in enumerate(sw.messages):
+            missing = unknown_code(m.text, corpus)
+            if missing:
+                errors.append(f"#{channel} {week} message {i} ({m.id or m.text[:30]!r}): names code that doesn't "
+                              f"exist anywhere in the repos, PRs or plans: {', '.join(missing)}. Talk about code "
+                              f"from the codebase outline in the context, or don't put it in backticks")
         target = self.slack_target(channel, week)
         if target and not 0.65 * target <= len(sw.messages) <= 1.35 * target:
             errors.append(f"{len(sw.messages)} messages; this week needs about {target} (65%..135%)")
@@ -618,11 +667,15 @@ class Draft:
                 "slack_messages_per_week": per_week, "ready_to_build": not problems and remaining == 0}
 
 
+def _safe_path(p: str) -> None:
+    if ".." in Path(p).parts or Path(p).is_absolute():
+        raise Invalid([f"bad path {p}"])
+
+
 def _apply(path: Path, files) -> None:
     for fc in files:
         target = path / fc.path
-        if ".." in Path(fc.path).parts or Path(fc.path).is_absolute():
-            raise Invalid([f"bad path {fc.path}"])
+        _safe_path(fc.path)
         if fc.content is None:
             target.unlink(missing_ok=True)
         else:
