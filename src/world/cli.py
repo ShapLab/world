@@ -192,6 +192,22 @@ def publish_cmd(world_dir: Path, name: str = typer.Option(..., help="Name in the
 
 
 @app.command()
+def grade(world_dir: Path, run_dir: Path, judge: bool = typer.Option(True, help="Use a judge model for "
+          "expected/avoid checks; --no-judge runs only the hidden tests"),
+          model: str = "claude-opus-5-5", out: Path = typer.Option(None, help="Also write the report as JSON")):
+    """Grade an agent's run (a fork of WORLD_DIR) against the world's hidden truth."""
+    import json
+
+    from world.grader.grade import grade as grade_run
+    from world.grader.grade import render
+
+    report = grade_run(world_dir, run_dir, use_judge=judge, model=model)
+    if out:
+        out.write_text(json.dumps(report, indent=1, default=str))
+    typer.echo(render(report))
+
+
+@app.command()
 def diff(base: Path, run: Path, as_json: bool = typer.Option(False, "--json")):
     """Show what changed in a run compared with its base world."""
     from world.core.diff import diff as do_diff
