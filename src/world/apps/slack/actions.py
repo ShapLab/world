@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from world.apps.slack.service import Slack, SlackError
+from world.apps.slack.service import Slack, SlackError, int_cursor
 
 
 class Args(BaseModel):
@@ -195,7 +195,7 @@ class ListChannels(Args):
 
 
 def _channels_page(items: list, limit: int, cursor: str | None) -> dict:
-    start = int(cursor) if cursor else 0
+    start = int_cursor(cursor)
     more = start + limit < len(items)
     return {"ok": True, "channels": items[start : start + limit],
             "response_metadata": {"next_cursor": str(start + limit) if more else ""}}
@@ -313,7 +313,7 @@ class ListUsers(Args):
 @tool("SLACK_LIST_ALL_USERS", "List all users", "Lists the workspace's users with profile details.", ListUsers)
 def list_users(s, actor, a: ListUsers):
     users = [s.user_json(u) for u in s.users()]
-    start = int(a.cursor) if a.cursor else 0
+    start = int_cursor(a.cursor)
     more = start + a.limit < len(users)
     return {"ok": True, "members": users[start : start + a.limit],
             "response_metadata": {"next_cursor": str(start + a.limit) if more else ""}}
