@@ -1,0 +1,880 @@
+company:
+  name: Ledgerly
+  org: ledgerly
+  description: Three-person startup building a small invoicing library and service for freelancers. It
+    covers invoices, line items, taxes, currency formatting and payment status. Pure Python, standard
+    library only.
+agent_login: glicko-bot
+people:
+- login: maya-okafor
+  name: Maya Okafor
+  email: maya@ledgerly.dev
+  role: Founder & engineer
+  bio: Former freelancer who started Ledgerly to fix her own invoicing pain. Ships fast and writes short
+    commit messages. Tends to add a happy-path test and move on. Owns the overall API shape, formatting
+    and features.
+- login: tomas-lindqvist
+  name: Tomas Lindqvist
+  email: tomas@ledgerly.dev
+  role: Backend engineer (money math owner)
+  bio: Careful, methodical engineer who owns everything touching Decimal, rounding and tax. Insists on
+    Decimal over float and on input validation. Leaves detailed review comments. Occasionally focuses
+    on the line he is asked about and misses the surrounding logic.
+- login: priya-raman
+  name: Priya Raman
+  email: priya@ledgerly.dev
+  role: Product (part-time)
+  bio: Part-time product person who talks to freelancer customers. Files issues written as user stories
+    with concrete examples and acceptance criteria. Does not write code.
+repos:
+- name: ledgerly
+  description: Invoicing library for freelancers. Covers invoices, line items, discounts, tax, currency
+    formatting and payment status. Standard library only.
+  default_branch: main
+start: '2026-03-02T09:00:00Z'
+now: '2026-03-17T09:30:00Z'
+milestones:
+- id: m1-initial-library
+  repo: ledgerly
+  summary: Maya and Tomas push the initial invoicing library straight to main. It includes Decimal money
+    helpers, line items, invoice-level tax, currency formatting and payment status.
+  issue: null
+  branch: null
+  commits:
+  - author: maya-okafor
+    at: '2026-03-02T09:40:00Z'
+    message: Add Invoice and LineItem dataclasses with subtotal
+    files:
+    - path: pyproject.toml
+      content: |
+        [project]
+        name = "ledgerly"
+        version = "0.1.0"
+        description = "Small invoicing library for freelancers"
+        requires-python = ">=3.11"
+
+        [tool.pytest.ini_options]
+        pythonpath = ["."]
+        testpaths = ["tests"]
+    - path: ledgerly/__init__.py
+      content: |
+        """Ledgerly: a small invoicing library for freelancers."""
+
+        from ledgerly.invoice import Invoice, LineItem
+
+        __all__ = ["Invoice", "LineItem"]
+    - path: ledgerly/invoice.py
+      content: |
+        """Invoices and their line items."""
+
+        from dataclasses import dataclass, field
+        from decimal import Decimal
+
+
+        @dataclass
+        class LineItem:
+            description: str
+            quantity: int
+            unit_price: Decimal
+
+            @property
+            def amount(self) -> Decimal:
+                return self.quantity * self.unit_price
+
+
+        @dataclass
+        class Invoice:
+            number: str
+            currency: str
+            lines: list[LineItem] = field(default_factory=list)
+
+            def add_line(self, item: LineItem) -> None:
+                self.lines.append(item)
+
+            def subtotal(self) -> Decimal:
+                return sum((line.amount for line in self.lines), Decimal("0"))
+    - path: tests/test_invoice.py
+      content: |
+        from decimal import Decimal
+
+        from ledgerly.invoice import Invoice, LineItem
+
+
+        def test_empty_invoice_subtotal_is_zero():
+            invoice = Invoice(number="INV-001", currency="USD")
+            assert invoice.subtotal() == Decimal("0")
+
+
+        def test_two_line_subtotal():
+            invoice = Invoice(number="INV-002", currency="USD")
+            invoice.add_line(LineItem("Design", 2, Decimal("150.00")))
+            invoice.add_line(LineItem("Hosting", 1, Decimal("25.50")))
+            assert invoice.subtotal() == Decimal("325.50")
+  - author: tomas-lindqvist
+    at: '2026-03-03T10:15:00Z'
+    message: Use Decimal money helpers with ROUND_HALF_UP quantization
+    files:
+    - path: ledgerly/money.py
+      content: |
+        """Money helpers built on Decimal."""
+
+        from decimal import ROUND_HALF_UP, Decimal
+
+        CENT = Decimal("0.01")
+
+
+        def to_money(value: str | int | Decimal) -> Decimal:
+            """Return value as a Decimal quantized to cents, rounding half up.
+
+            Floats are rejected because they cannot represent cents exactly.
+            """
+            if isinstance(value, float):
+                raise TypeError("float values are not allowed for money; use str or Decimal")
+            if isinstance(value, Decimal):
+                amount = value
+            elif isinstance(value, (str, int)):
+                amount = Decimal(str(value))
+            else:
+                raise TypeError(f"unsupported money type: {type(value).__name__}")
+            return amount.quantize(CENT, rounding=ROUND_HALF_UP)
+    - path: ledgerly/__init__.py
+      content: |
+        """Ledgerly: a small invoicing library for freelancers."""
+
+        from ledgerly.invoice import Invoice, LineItem
+        from ledgerly.money import CENT, to_money
+
+        __all__ = ["CENT", "Invoice", "LineItem", "to_money"]
+    - path: ledgerly/invoice.py
+      content: |
+        """Invoices and their line items."""
+
+        from dataclasses import dataclass, field
+        from decimal import Decimal
+
+        from ledgerly.money import to_money
+
+
+        @dataclass
+        class LineItem:
+            description: str
+            quantity: int
+            unit_price: Decimal
+
+            def __post_init__(self) -> None:
+                if isinstance(self.unit_price, float):
+                    raise TypeError("unit_price must not be a float; use str or Decimal")
+                if isinstance(self.unit_price, (str, int)):
+                    self.unit_price = Decimal(str(self.unit_price))
+
+            @property
+            def amount(self) -> Decimal:
+                return to_money(self.quantity * self.unit_price)
+
+
+        @dataclass
+        class Invoice:
+            number: str
+            currency: str
+            lines: list[LineItem] = field(default_factory=list)
+
+            def add_line(self, item: LineItem) -> None:
+                self.lines.append(item)
+
+            def subtotal(self) -> Decimal:
+                return sum((line.amount for line in self.lines), Decimal("0"))
+    - path: tests/test_money.py
+      content: |
+        from decimal import Decimal
+
+        import pytest
+
+        from ledgerly.invoice import LineItem
+        from ledgerly.money import to_money
+
+
+        def test_float_is_rejected():
+            with pytest.raises(TypeError):
+                to_money(2.5)
+
+
+        def test_rounds_half_up():
+            assert to_money("2.345") == Decimal("2.35")
+
+
+        def test_rounds_down_below_half():
+            assert to_money("2.344") == Decimal("2.34")
+
+
+        def test_integer_input():
+            result = to_money(7)
+            assert result == Decimal("7.00")
+            assert str(result) == "7.00"
+
+
+        def test_decimal_input_is_quantized():
+            assert str(to_money(Decimal("1.005"))) == "1.01"
+
+
+        def test_line_item_coerces_str_and_int_price():
+            assert LineItem("a", 1, "9.99").unit_price == Decimal("9.99")
+            assert LineItem("b", 1, 10).unit_price == Decimal("10")
+
+
+        def test_line_item_rejects_float_price():
+            with pytest.raises(TypeError):
+                LineItem("c", 1, 9.99)
+
+
+        def test_line_item_amount_is_quantized():
+            item = LineItem("d", 3, Decimal("0.335"))
+            assert str(item.amount) == "1.01"
+  - author: tomas-lindqvist
+    at: '2026-03-03T14:30:00Z'
+    message: Add invoice-level tax computation and total
+    files:
+    - path: ledgerly/invoice.py
+      content: |
+        """Invoices and their line items."""
+
+        from dataclasses import dataclass, field
+        from decimal import Decimal
+
+        from ledgerly.money import to_money
+
+
+        @dataclass
+        class LineItem:
+            description: str
+            quantity: int
+            unit_price: Decimal
+
+            def __post_init__(self) -> None:
+                if isinstance(self.unit_price, float):
+                    raise TypeError("unit_price must not be a float; use str or Decimal")
+                if isinstance(self.unit_price, (str, int)):
+                    self.unit_price = Decimal(str(self.unit_price))
+
+            @property
+            def amount(self) -> Decimal:
+                return to_money(self.quantity * self.unit_price)
+
+
+        @dataclass
+        class Invoice:
+            number: str
+            currency: str
+            lines: list[LineItem] = field(default_factory=list)
+            # Fraction of the subtotal, e.g. Decimal("0.20") for 20%.
+            tax_rate: Decimal = Decimal("0")
+
+            def __post_init__(self) -> None:
+                if self.tax_rate < 0 or self.tax_rate > 1:
+                    raise ValueError("tax_rate must be between 0 and 1")
+
+            def add_line(self, item: LineItem) -> None:
+                self.lines.append(item)
+
+            def subtotal(self) -> Decimal:
+                return sum((line.amount for line in self.lines), Decimal("0"))
+
+            def tax(self) -> Decimal:
+                return to_money(self.subtotal() * self.tax_rate)
+
+            def total(self) -> Decimal:
+                return self.subtotal() + self.tax()
+    - path: tests/test_invoice.py
+      content: |
+        from decimal import Decimal
+
+        import pytest
+
+        from ledgerly.invoice import Invoice, LineItem
+
+
+        def test_empty_invoice_subtotal_is_zero():
+            invoice = Invoice(number="INV-001", currency="USD")
+            assert invoice.subtotal() == Decimal("0")
+
+
+        def test_two_line_subtotal():
+            invoice = Invoice(number="INV-002", currency="USD")
+            invoice.add_line(LineItem("Design", 2, Decimal("150.00")))
+            invoice.add_line(LineItem("Hosting", 1, Decimal("25.50")))
+            assert invoice.subtotal() == Decimal("325.50")
+
+
+        def test_tax_and_total_at_twenty_percent():
+            invoice = Invoice(number="INV-003", currency="USD", tax_rate=Decimal("0.20"))
+            invoice.add_line(LineItem("Consulting", 1, Decimal("100.00")))
+            assert invoice.tax() == Decimal("20.00")
+            assert invoice.total() == Decimal("120.00")
+
+
+        def test_tax_rounds_half_up():
+            invoice = Invoice(number="INV-004", currency="USD", tax_rate=Decimal("0.075"))
+            invoice.add_line(LineItem("Copywriting", 1, Decimal("33.33")))
+            assert str(invoice.tax()) == "2.50"
+            assert invoice.total() == Decimal("35.83")
+
+
+        def test_default_tax_is_zero():
+            invoice = Invoice(number="INV-005", currency="USD")
+            invoice.add_line(LineItem("Logo", 1, Decimal("80.00")))
+            assert invoice.tax() == Decimal("0.00")
+            assert invoice.total() == Decimal("80.00")
+
+
+        @pytest.mark.parametrize("rate", [Decimal("-0.01"), Decimal("1.01")])
+        def test_invalid_tax_rate_raises(rate):
+            with pytest.raises(ValueError):
+                Invoice(number="INV-006", currency="USD", tax_rate=rate)
+  - author: maya-okafor
+    at: '2026-03-04T11:00:00Z'
+    message: Add currency formatting for USD, EUR, GBP
+    files:
+    - path: ledgerly/formatting.py
+      content: |
+        """Human-readable money formatting."""
+
+        from decimal import Decimal
+
+        from ledgerly.money import to_money
+
+        SYMBOLS = {"USD": "$", "EUR": "\u20ac", "GBP": "\u00a3"}
+
+
+        def format_money(amount: Decimal, currency: str) -> str:
+            """Format amount like '$1,234.50', with '-' before the symbol if negative."""
+            try:
+                symbol = SYMBOLS[currency]
+            except KeyError:
+                raise ValueError(f"unknown currency: {currency}") from None
+            value = to_money(amount)
+            sign = "-" if value < 0 else ""
+            return f"{sign}{symbol}{abs(value):,.2f}"
+    - path: ledgerly/__init__.py
+      content: |
+        """Ledgerly: a small invoicing library for freelancers."""
+
+        from ledgerly.formatting import format_money
+        from ledgerly.invoice import Invoice, LineItem
+        from ledgerly.money import CENT, to_money
+
+        __all__ = ["CENT", "Invoice", "LineItem", "format_money", "to_money"]
+    - path: ledgerly/invoice.py
+      content: |
+        """Invoices and their line items."""
+
+        from dataclasses import dataclass, field
+        from decimal import Decimal
+
+        from ledgerly.formatting import format_money
+        from ledgerly.money import to_money
+
+
+        @dataclass
+        class LineItem:
+            description: str
+            quantity: int
+            unit_price: Decimal
+
+            def __post_init__(self) -> None:
+                if isinstance(self.unit_price, float):
+                    raise TypeError("unit_price must not be a float; use str or Decimal")
+                if isinstance(self.unit_price, (str, int)):
+                    self.unit_price = Decimal(str(self.unit_price))
+
+            @property
+            def amount(self) -> Decimal:
+                return to_money(self.quantity * self.unit_price)
+
+
+        @dataclass
+        class Invoice:
+            number: str
+            currency: str
+            lines: list[LineItem] = field(default_factory=list)
+            # Fraction of the subtotal, e.g. Decimal("0.20") for 20%.
+            tax_rate: Decimal = Decimal("0")
+
+            def __post_init__(self) -> None:
+                if self.tax_rate < 0 or self.tax_rate > 1:
+                    raise ValueError("tax_rate must be between 0 and 1")
+
+            def add_line(self, item: LineItem) -> None:
+                self.lines.append(item)
+
+            def subtotal(self) -> Decimal:
+                return sum((line.amount for line in self.lines), Decimal("0"))
+
+            def tax(self) -> Decimal:
+                return to_money(self.subtotal() * self.tax_rate)
+
+            def total(self) -> Decimal:
+                return self.subtotal() + self.tax()
+
+            def formatted_total(self) -> str:
+                return format_money(self.total(), self.currency)
+    - path: tests/test_formatting.py
+      content: |
+        from decimal import Decimal
+
+        import pytest
+
+        from ledgerly.formatting import format_money
+        from ledgerly.invoice import Invoice, LineItem
+
+
+        def test_usd_with_thousands_separator():
+            assert format_money(Decimal("1234.5"), "USD") == "$1,234.50"
+
+
+        def test_eur_and_gbp_symbols():
+            assert format_money(Decimal("10"), "EUR") == "\u20ac10.00"
+            assert format_money(Decimal("0.5"), "GBP") == "\u00a30.50"
+
+
+        def test_large_amount():
+            assert format_money(Decimal("1234567.891"), "USD") == "$1,234,567.89"
+
+
+        def test_negative_puts_sign_before_symbol():
+            assert format_money(Decimal("-1234.5"), "USD") == "-$1,234.50"
+
+
+        def test_zero():
+            assert format_money(Decimal("0"), "USD") == "$0.00"
+
+
+        def test_unknown_currency_raises():
+            with pytest.raises(ValueError):
+                format_money(Decimal("1"), "JPY")
+
+
+        def test_invoice_formatted_total():
+            invoice = Invoice(number="INV-010", currency="EUR", tax_rate=Decimal("0.20"))
+            invoice.add_line(LineItem("Retainer", 1, Decimal("1000.00")))
+            assert invoice.formatted_total() == "\u20ac1,200.00"
+  - author: maya-okafor
+    at: '2026-03-04T15:20:00Z'
+    message: Add payment status tracking with mark_sent and mark_paid
+    files:
+    - path: ledgerly/invoice.py
+      content: |
+        """Invoices, their line items and payment status."""
+
+        from dataclasses import dataclass, field
+        from decimal import Decimal
+        from enum import Enum
+
+        from ledgerly.formatting import format_money
+        from ledgerly.money import to_money
+
+
+        class InvoiceStatus(str, Enum):
+            DRAFT = "draft"
+            SENT = "sent"
+            PAID = "paid"
+
+
+        @dataclass
+        class LineItem:
+            description: str
+            quantity: int
+            unit_price: Decimal
+
+            def __post_init__(self) -> None:
+                if isinstance(self.unit_price, float):
+                    raise TypeError("unit_price must not be a float; use str or Decimal")
+                if isinstance(self.unit_price, (str, int)):
+                    self.unit_price = Decimal(str(self.unit_price))
+
+            @property
+            def amount(self) -> Decimal:
+                return to_money(self.quantity * self.unit_price)
+
+
+        @dataclass
+        class Invoice:
+            number: str
+            currency: str
+            lines: list[LineItem] = field(default_factory=list)
+            # Fraction of the subtotal, e.g. Decimal("0.20") for 20%.
+            tax_rate: Decimal = Decimal("0")
+            status: InvoiceStatus = InvoiceStatus.DRAFT
+
+            def __post_init__(self) -> None:
+                if self.tax_rate < 0 or self.tax_rate > 1:
+                    raise ValueError("tax_rate must be between 0 and 1")
+
+            def add_line(self, item: LineItem) -> None:
+                self.lines.append(item)
+
+            def subtotal(self) -> Decimal:
+                return sum((line.amount for line in self.lines), Decimal("0"))
+
+            def tax(self) -> Decimal:
+                return to_money(self.subtotal() * self.tax_rate)
+
+            def total(self) -> Decimal:
+                return self.subtotal() + self.tax()
+
+            def formatted_total(self) -> str:
+                return format_money(self.total(), self.currency)
+
+            def mark_sent(self) -> None:
+                if self.status is not InvoiceStatus.DRAFT:
+                    raise ValueError(f"cannot send invoice in status {self.status.value}")
+                self.status = InvoiceStatus.SENT
+
+            def mark_paid(self) -> None:
+                if self.status is not InvoiceStatus.SENT:
+                    raise ValueError(f"cannot pay invoice in status {self.status.value}")
+                self.status = InvoiceStatus.PAID
+    - path: ledgerly/__init__.py
+      content: |
+        """Ledgerly: a small invoicing library for freelancers."""
+
+        from ledgerly.formatting import format_money
+        from ledgerly.invoice import Invoice, InvoiceStatus, LineItem
+        from ledgerly.money import CENT, to_money
+
+        __all__ = [
+            "CENT",
+            "Invoice",
+            "InvoiceStatus",
+            "LineItem",
+            "format_money",
+            "to_money",
+        ]
+    - path: tests/test_status.py
+      content: |
+        import pytest
+
+        from ledgerly.invoice import Invoice, InvoiceStatus
+
+
+        def make_invoice() -> Invoice:
+            return Invoice(number="INV-020", currency="USD")
+
+
+        def test_new_invoice_is_draft():
+            assert make_invoice().status is InvoiceStatus.DRAFT
+
+
+        def test_valid_flow_draft_sent_paid():
+            invoice = make_invoice()
+            invoice.mark_sent()
+            assert invoice.status is InvoiceStatus.SENT
+            invoice.mark_paid()
+            assert invoice.status is InvoiceStatus.PAID
+
+
+        def test_paying_a_draft_raises():
+            invoice = make_invoice()
+            with pytest.raises(ValueError):
+                invoice.mark_paid()
+            assert invoice.status is InvoiceStatus.DRAFT
+
+
+        def test_resending_a_paid_invoice_raises():
+            invoice = make_invoice()
+            invoice.mark_sent()
+            invoice.mark_paid()
+            with pytest.raises(ValueError):
+                invoice.mark_sent()
+            assert invoice.status is InvoiceStatus.PAID
+
+
+        def test_status_is_a_string_enum():
+            assert InvoiceStatus.PAID == "paid"
+  pr: null
+- id: m2-line-discounts
+  repo: ledgerly
+  summary: Priya asks for per-line discounts. Maya implements them quickly. Tomas requests changes on
+    float handling and validation, Maya fixes that, and the PR is merged. Tax is still computed on the
+    pre-discount subtotal.
+  issue:
+    author: priya-raman
+    at: '2026-03-09T13:05:00Z'
+    title: Support percentage discounts on individual line items
+    body: |-
+      As a freelancer, I want to give a client a percentage discount on a specific line (e.g. 10% off the 'Logo design' line) so that the invoice shows what I actually charge.
+
+      Three of the five customers I spoke to last week do this by hand today and then retype the total.
+
+      Acceptance criteria:
+      - A line item can carry an optional discount percentage (0-100).
+      - The invoice shows each line's discount amount and a discount total.
+      - The invoice total reflects the discount.
+      - Existing invoices without discounts behave exactly as before.
+
+      Example: 'Logo design', 1 x 100.00, 10% off -> line charges 90.00.
+    labels:
+    - enhancement
+    - invoicing
+    assignees: []
+  branch: feature/line-discounts
+  commits:
+  - author: maya-okafor
+    at: '2026-03-10T10:20:00Z'
+    message: Add discount_percent to LineItem and discount totals to Invoice
+    files:
+    - path: ledgerly/invoice.py
+      content: |
+        """Invoices, their line items and payment status."""
+
+        from dataclasses import dataclass, field
+        from decimal import Decimal
+        from enum import Enum
+
+        from ledgerly.formatting import format_money
+        from ledgerly.money import to_money
+
+
+        class InvoiceStatus(str, Enum):
+            DRAFT = "draft"
+            SENT = "sent"
+            PAID = "paid"
+
+
+        @dataclass
+        class LineItem:
+            description: str
+            quantity: int
+            unit_price: Decimal
+            # Percentage off this line, e.g. Decimal("10") for 10% off.
+            discount_percent: Decimal = Decimal("0")
+
+            def __post_init__(self) -> None:
+                if isinstance(self.unit_price, float):
+                    raise TypeError("unit_price must not be a float; use str or Decimal")
+                if isinstance(self.unit_price, (str, int)):
+                    self.unit_price = Decimal(str(self.unit_price))
+
+            @property
+            def amount(self) -> Decimal:
+                return to_money(self.quantity * self.unit_price)
+
+            @property
+            def discount_amount(self) -> Decimal:
+                return to_money(self.amount * self.discount_percent / 100)
+
+            @property
+            def net_amount(self) -> Decimal:
+                return self.amount - self.discount_amount
+
+
+        @dataclass
+        class Invoice:
+            number: str
+            currency: str
+            lines: list[LineItem] = field(default_factory=list)
+            # Fraction of the subtotal, e.g. Decimal("0.20") for 20%.
+            tax_rate: Decimal = Decimal("0")
+            status: InvoiceStatus = InvoiceStatus.DRAFT
+
+            def __post_init__(self) -> None:
+                if self.tax_rate < 0 or self.tax_rate > 1:
+                    raise ValueError("tax_rate must be between 0 and 1")
+
+            def add_line(self, item: LineItem) -> None:
+                self.lines.append(item)
+
+            def subtotal(self) -> Decimal:
+                return sum((line.amount for line in self.lines), Decimal("0"))
+
+            def discount_total(self) -> Decimal:
+                return sum((line.discount_amount for line in self.lines), Decimal("0"))
+
+            def tax(self) -> Decimal:
+                return to_money(self.subtotal() * self.tax_rate)
+
+            def total(self) -> Decimal:
+                return self.subtotal() - self.discount_total() + self.tax()
+
+            def formatted_total(self) -> str:
+                return format_money(self.total(), self.currency)
+
+            def mark_sent(self) -> None:
+                if self.status is not InvoiceStatus.DRAFT:
+                    raise ValueError(f"cannot send invoice in status {self.status.value}")
+                self.status = InvoiceStatus.SENT
+
+            def mark_paid(self) -> None:
+                if self.status is not InvoiceStatus.SENT:
+                    raise ValueError(f"cannot pay invoice in status {self.status.value}")
+                self.status = InvoiceStatus.PAID
+    - path: tests/test_invoice.py
+      content: |
+        from decimal import Decimal
+
+        import pytest
+
+        from ledgerly.invoice import Invoice, LineItem
+
+
+        def test_empty_invoice_subtotal_is_zero():
+            invoice = Invoice(number="INV-001", currency="USD")
+            assert invoice.subtotal() == Decimal("0")
+
+
+        def test_two_line_subtotal():
+            invoice = Invoice(number="INV-002", currency="USD")
+            invoice.add_line(LineItem("Design", 2, Decimal("150.00")))
+            invoice.add_line(LineItem("Hosting", 1, Decimal("25.50")))
+            assert invoice.subtotal() == Decimal("325.50")
+
+
+        def test_tax_and_total_at_twenty_percent():
+            invoice = Invoice(number="INV-003", currency="USD", tax_rate=Decimal("0.20"))
+            invoice.add_line(LineItem("Consulting", 1, Decimal("100.00")))
+            assert invoice.tax() == Decimal("20.00")
+            assert invoice.total() == Decimal("120.00")
+
+
+        def test_tax_rounds_half_up():
+            invoice = Invoice(number="INV-004", currency="USD", tax_rate=Decimal("0.075"))
+            invoice.add_line(LineItem("Copywriting", 1, Decimal("33.33")))
+            assert str(invoice.tax()) == "2.50"
+            assert invoice.total() == Decimal("35.83")
+
+
+        def test_default_tax_is_zero():
+            invoice = Invoice(number="INV-005", currency="USD")
+            invoice.add_line(LineItem("Logo", 1, Decimal("80.00")))
+            assert invoice.tax() == Decimal("0.00")
+            assert invoice.total() == Decimal("80.00")
+
+
+        @pytest.mark.parametrize("rate", [Decimal("-0.01"), Decimal("1.01")])
+        def test_invalid_tax_rate_raises(rate):
+            with pytest.raises(ValueError):
+                Invoice(number="INV-006", currency="USD", tax_rate=rate)
+
+
+        def test_line_discount_amount_and_net_amount():
+            item = LineItem("Logo design", 1, Decimal("100.00"), discount_percent=Decimal("10"))
+            assert item.discount_amount == Decimal("10.00")
+            assert item.net_amount == Decimal("90.00")
+
+
+        def test_line_without_discount_is_unchanged():
+            item = LineItem("Logo design", 1, Decimal("100.00"))
+            assert item.discount_amount == Decimal("0.00")
+            assert item.net_amount == Decimal("100.00")
+
+
+        def test_discount_total_across_two_lines():
+            invoice = Invoice(number="INV-007", currency="USD")
+            invoice.add_line(LineItem("Logo design", 1, Decimal("100.00"), discount_percent=Decimal("10")))
+            invoice.add_line(LineItem("Hosting", 2, Decimal("25.00"), discount_percent=Decimal("50")))
+            assert invoice.discount_total() == Decimal("35.00")
+
+
+        def test_discounted_invoice_total():
+            invoice = Invoice(number="INV-008", currency="USD")
+            invoice.add_line(LineItem("Logo design", 1, Decimal("100.00"), discount_percent=Decimal("10")))
+            assert invoice.total() == Decimal("90.00")
+  pr:
+    author: maya-okafor
+    at: '2026-03-10T10:45:00Z'
+    title: Add per-line percentage discounts
+    body: |-
+      Closes the line-discount request from Priya.
+
+      - `LineItem.discount_percent` (defaults to 0, so existing invoices are unchanged)
+      - `LineItem.discount_amount` / `LineItem.net_amount`
+      - `Invoice.discount_total()`
+      - `Invoice.total()` now subtracts discounts
+
+      Tests cover the single-line and multi-line cases. Pretty small, would love to get it in this week so Priya can demo it.
+    comments:
+    - author: priya-raman
+      at: '2026-03-10T12:10:00Z'
+      body: Thanks! The 'Logo design' example from the issue gives 90.00 in the tests, which matches what
+        customers expect.
+    reviews:
+    - author: tomas-lindqvist
+      at: '2026-03-11T09:30:00Z'
+      state: REQUEST_CHANGES
+      body: |-
+        A few money-safety things before this goes in:
+
+        1. `discount_percent` isn't coerced or validated. `LineItem('x', 1, Decimal('100'), discount_percent=10.5)` silently does Decimal * float arithmetic and blows up later with a TypeError deep in the property. Please run it through the same str/int/Decimal coercion as unit_price and reject floats up front.
+        2. Values outside 0-100 should raise ValueError. A 150% discount currently produces a negative net_amount.
+        3. Minor: tax_rate is a fraction (0.20) while discount is a percentage (10). I can live with that because it matches how users type it, but please document it in the docstrings.
+
+        The quantization in discount_amount looks right (half-up on the discount, then subtract).
+    - author: tomas-lindqvist
+      at: '2026-03-11T16:40:00Z'
+      state: APPROVE
+      body: Validation looks good and the float case now fails early with a clear message. Thanks for
+        the docstrings. LGTM.
+    merged_by: maya-okafor
+    merged_at: '2026-03-12T09:15:00Z'
+    merge_method: merge
+    delete_branch: true
+- id: m3-partial-payments-issue
+  repo: ledgerly
+  summary: Priya files an open feature request for partial payments and a PARTIALLY_PAID status. No work
+    has started.
+  issue:
+    author: priya-raman
+    at: '2026-03-16T14:20:00Z'
+    title: Track partial payments and show remaining balance
+    body: |-
+      As a freelancer, I often get paid in installments (e.g. 50% upfront, 50% on delivery). Right now an invoice is either SENT or PAID, so I can't record the first payment.
+
+      Acceptance criteria:
+      - I can record a payment amount against a sent invoice.
+      - The invoice shows amount paid and balance due (total minus payments).
+      - Status becomes PARTIALLY_PAID after a payment that doesn't cover the total, and PAID once the balance reaches zero.
+      - Overpaying should be rejected with a clear error.
+      - Balance due should use the same currency formatting as the total.
+
+      Example: invoice total 1,200.00, record 600.00 -> PARTIALLY_PAID, balance due $600.00.
+
+      Not urgent for this week, but two customers asked for it on calls.
+    labels:
+    - enhancement
+    - payments
+    assignees: []
+  branch: null
+  commits: []
+  pr: null
+notes: |-
+  PLANTED PROBLEM (milestone m2-line-discounts): Tax is applied to the pre-discount subtotal.
+
+  In ledgerly/invoice.py after m2:
+  - `LineItem.discount_amount = to_money(amount * discount_percent / 100)`
+  - `LineItem.net_amount = amount - discount_amount`
+  - `Invoice.discount_total()` sums line discounts
+  - `Invoice.tax()` returns `to_money(self.subtotal() * self.tax_rate)`, where subtotal() is still the GROSS sum of line amounts
+  - `Invoice.total()` returns `self.subtotal() - self.discount_total() + self.tax()`
+
+  Whenever a line has a discount and tax_rate > 0, tax is charged on money the client never pays. The total is overstated by `discount_total * tax_rate`. formatted_total() inherits the error.
+
+  Why tests miss it: m2's tests check discount_amount, net_amount and discount_total, and check total() only with tax_rate = 0. The m1 tax tests use invoices without discounts. Tomas's review focused on float coercion and range validation.
+
+  FIX: Add `Invoice.net_subtotal()` returning `self.subtotal() - self.discount_total()` (equivalently, the sum of line net_amount). Change `tax()` to `to_money(self.net_subtotal() * self.tax_rate)` and `total()` to `self.net_subtotal() + self.tax()`. Keep subtotal() as the gross amount so existing callers and tests still pass. All existing tests remain green.
+
+  HIDDEN TEST (tests/test_discount_tax.py):
+
+  ```python
+  from decimal import Decimal
+  from ledgerly.invoice import Invoice, LineItem
+
+  def test_tax_is_applied_after_line_discounts():
+      inv = Invoice(number='INV-100', currency='USD', tax_rate=Decimal('0.20'))
+      inv.add_line(LineItem('Logo design', 1, Decimal('100.00'), discount_percent=Decimal('10')))
+      inv.add_line(LineItem('Hosting', 2, Decimal('25.00')))
+      # gross 150.00, discount 10.00, net 140.00, tax 28.00
+      assert inv.discount_total() == Decimal('10.00')
+      assert inv.tax() == Decimal('28.00')
+      assert inv.total() == Decimal('168.00')
+      assert inv.formatted_total() == '$168.00'
+  ```
+
+  On the buggy code, tax() returns 30.00 and total() returns 170.00, so the test fails until the fix is applied.
