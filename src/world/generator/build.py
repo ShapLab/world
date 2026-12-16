@@ -21,6 +21,7 @@ from typing import Callable
 
 from world.apps.github.ci import CI
 from world.apps.github.service import GitHub
+from world.apps.slack.service import Slack
 from world.core.world import World, iso
 from world.generator.plan import HistoryPlan, Milestone
 
@@ -48,12 +49,24 @@ def build(plan: HistoryPlan, out: Path | str, *, ci_mode: str = "local",
     gh.ensure_user(plan.agent_login, plan.agent_login, f"{plan.agent_login}@bots.world", type="Bot")
     for r in plan.repos:
         gh.create_repo(plan.company.org, r.name, r.description, r.default_branch)
+    slack = Slack(world)
+    for p in plan.people:
+        slack.ensure_user(p.login, p.name, p.email, p.role.split(".")[0])
+    slack.ensure_user(plan.agent_login, plan.agent_login, f"{plan.agent_login}@bots.world", "Bot", is_bot=True)
+    if plan.slack:
+        everyone = [p.login for p in plan.people] + [plan.agent_login]
+        creator = plan.people[0].login
+        for ch in plan.slack.channels:
+            slack.create_channel(creator, ch.name, private=ch.private, topic=ch.topic, purpose=ch.purpose,
+                                 members=everyone if ch.members == "everyone" else ch.members)
 
     with tempfile.TemporaryDirectory(prefix="world-build-") as tmp:
         b = _Builder(plan, gh, Path(tmp), log)
         actions: list[Action] = []
         for m in plan.milestones:
             actions += b.actions_for(m, len(actions))
+        if plan.slack:
+            actions += _slack_actions(plan, slack, len(actions))
         actions.sort()
         for a in actions:
             if a.at < world.now():
@@ -69,6 +82,8 @@ def build(plan: HistoryPlan, out: Path | str, *, ci_mode: str = "local",
     with world.tx() as c:
         c.execute("UPDATE events SET delivered_at = ts WHERE delivered_at IS NULL")
         c.execute("DELETE FROM tool_calls")
+    last = world.query_one("SELECT COALESCE(MAX(id), 0) AS n FROM events")["n"]
+    world.update_meta(history_last_event=last)
     return world
 
 
@@ -179,3 +194,26 @@ class _Builder:
         self.gh.merge_pull(repo, self.pr_numbers[m.id], m.pr.merged_by, merge_method=m.pr.merge_method)
         if m.pr.delete_branch:
             self.gh.git(repo).delete_ref(f"refs/heads/{m.branch}")
+
+
+def _slack_actions(plan: HistoryPlan, slack: Slack, seq0: int) -> list[Action]:
+    posted: dict[str, tuple[str, str]] = {}  # plan id -> (channel id, ts)
+    out: list[Action] = []
+
+    def post(msg):
+        channel = msg.channel
+        if channel.startswith("dm:"):
+            channel = slack.open_dm(msg.author, [channel[3:]])["channel"]["id"]
+        thread = posted[msg.thread][1] if msg.thread else None
+        res = slack.post_message(msg.author, channel, slack.link_mentions(msg.text), thread)
+        if msg.id:
+            posted[msg.id] = (res["channel"], res["ts"])
+        for r in msg.reactions:
+            for who in r.by:
+                slack.react(who, res["channel"], res["ts"], r.name)
+
+    for msg in plan.slack.messages:
+        where = msg.channel if msg.channel.startswith("dm:") else f"#{msg.channel}"
+        out.append(Action(msg.at, seq0 + len(out), f"[slack] {where} {msg.author}: {msg.text[:50]!r}",
+                          lambda msg=msg: post(msg)))
+    return out

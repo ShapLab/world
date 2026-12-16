@@ -2,6 +2,8 @@
 
   /api/v3/tools, /api/v3.1/tools ...   Composio-compatible tool listing and execution
   /git/<owner>/<repo>.git/...          git smart-HTTP (clone, fetch, push)
+  /slack/api/<method>                  Slack's Web API (token xoxb-world-<login>)
+  /ui                                  the world inspector (web UI)
   /world/...                           clock, events, tool-call trace, webhooks
 
 Who is acting: ``connected_account_id`` of the form ``ca_world_<login>``, or
@@ -14,14 +16,20 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from world.apps.github import githttp
 from world.apps.github.ci import CI
+from world.apps.slack import webapi as slack_webapi
 from world.core.tools import Toolbox
 from world.core.world import World
 from world.triggers.delivery import Deliverer, subscribe
+from world.ui import api as ui_api
+
+UI_DIR = __import__("pathlib").Path(ui_api.__file__).parent / "static"
 
 
 class ExecuteBody(BaseModel):
@@ -87,6 +95,21 @@ def create_app(world: World, ci_mode: str = "local", deliver: bool = True) -> Fa
                 return {"data": {}, "successful": False, "log_id": None,
                         "error": "world does not support natural-language execution; pass arguments"}
             return box.execute(slug, body.arguments or {}, actor_for(request, body))
+
+    app.include_router(slack_webapi.router(box))
+    app.include_router(ui_api.router(box))
+    app.mount("/ui/static", StaticFiles(directory=UI_DIR), name="ui-static")
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/ui", include_in_schema=False)
+    @app.get("/ui/", include_in_schema=False)
+    def ui_index():
+        return FileResponse(UI_DIR / "index.html", headers={"cache-control": "no-cache"})
+
+    @app.get("/github/{path:path}", include_in_schema=False)
+    def github_web(path: str):
+        """html_url links (…/github/owner/repo/pull/7) open in the inspector."""
+        return RedirectResponse(f"/ui/#/github/{path}")
 
     # ---- git ----------------------------------------------------------------
 

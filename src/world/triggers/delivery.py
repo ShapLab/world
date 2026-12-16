@@ -46,7 +46,12 @@ def deliver_pending(world: World, client: httpx.Client | None = None) -> int:
         return 0
     client = client or httpx.Client(timeout=10)
     sent = 0
+    agent = world.agent_login
     for ev in world.events(undelivered_only=True):
+        audience = ev["scope"].get("audience")
+        if audience is not None and agent not in audience:
+            world.mark_delivered(ev["id"])  # e.g. a Slack channel the agent isn't in: it never hears of it
+            continue
         for s in subs:
             body = json.dumps(envelope(ev, s["user_id"]))
             try:

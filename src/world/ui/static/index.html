@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>world</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%231f8a4c'/></svg>">
+<link rel="stylesheet" href="/ui/static/style.css">
+</head>
+<body>
+<header id="top">
+  <a class="brand" href="#/"><span class="dot"></span><span id="company">world</span></a>
+  <nav id="nav">
+    <a href="#/" data-route="">Overview</a>
+    <a href="#/slack" data-route="slack">Slack</a>
+    <a href="#/github" data-route="github">GitHub</a>
+    <a href="#/timeline" data-route="timeline">Timeline</a>
+    <a href="#/trace" data-route="trace">Trace</a>
+    <a href="#/agent" data-route="agent">Agent</a>
+  </nav>
+  <div class="spacer"></div>
+  <label class="actas" title="Actions you take in this UI are performed as this person">
+    Act as <select id="actor"></select>
+  </label>
+  <div class="clock" title="World time">
+    <span id="clock">…</span>
+    <button data-adv="900" title="Advance the world clock 15 minutes">+15m</button>
+    <button data-adv="3600">+1h</button>
+    <button data-adv="86400">+1d</button>
+  </div>
+</header>
+<main id="main"><p class="muted pad">Loading…</p></main>
+<div id="toast" hidden></div>
+<script src="/ui/static/app.js"></script>
+</body>
+</html>

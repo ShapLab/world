@@ -104,6 +104,35 @@ class Milestone(Strict):
         return self
 
 
+class SlackChannelSpec(Strict):
+    name: str
+    topic: str = ""
+    purpose: str = ""
+    private: bool = False
+    members: list[str] | Literal["everyone"] = Field(
+        "everyone", description="logins; 'everyone' is every person plus the agent")
+
+
+class ReactionSpec(Strict):
+    name: str = Field(description="emoji name, e.g. eyes")
+    by: list[str]
+
+
+class SlackMessageSpec(Strict):
+    id: str | None = Field(None, description="Reference for replies and reactions; any unique string")
+    channel: str = Field(description="channel name, or dm:<login> for a DM between the author and that person")
+    author: str
+    at: datetime
+    text: str = Field(description="Slack mrkdwn. @login mentions are linked to the person.")
+    thread: str | None = Field(None, description="id of the message this replies to")
+    reactions: list[ReactionSpec] = []
+
+
+class SlackSpec(Strict):
+    channels: list[SlackChannelSpec] = []
+    messages: list[SlackMessageSpec] = []
+
+
 class Company(Strict):
     name: str
     org: str = Field(description="GitHub org login")
@@ -118,6 +147,7 @@ class HistoryPlan(Strict):
     start: datetime = Field(description="When the org and repos were created")
     now: datetime = Field(description="Where the clock stands once history is built")
     milestones: list[Milestone]
+    slack: SlackSpec | None = None
     notes: str = Field("", description="Author notes, e.g. planted problems. Never loaded into the world.")
 
     @model_validator(mode="after")
@@ -136,6 +166,31 @@ class HistoryPlan(Strict):
             for login in who:
                 if login not in logins:
                     raise ValueError(f"milestone {m.id}: unknown person {login}")
+        if self.slack:
+            everyone = logins | {self.agent_login}
+            names = {c.name for c in self.slack.channels}
+            ids: set[str] = set()
+            for c in self.slack.channels:
+                if c.members != "everyone" and not set(c.members) <= everyone:
+                    raise ValueError(f"slack channel {c.name}: unknown member in {c.members}")
+            for msg in self.slack.messages:
+                where = f"slack message {msg.id or msg.text[:30]!r}"
+                if msg.author not in everyone:
+                    raise ValueError(f"{where}: unknown author {msg.author}")
+                if msg.channel.startswith("dm:"):
+                    if msg.channel[3:] not in everyone:
+                        raise ValueError(f"{where}: unknown DM partner")
+                elif msg.channel not in names:
+                    raise ValueError(f"{where}: unknown channel {msg.channel}")
+                if msg.thread and msg.thread not in ids:
+                    raise ValueError(f"{where}: thread {msg.thread} must be an earlier message id")
+                for r in msg.reactions:
+                    if not set(r.by) <= everyone:
+                        raise ValueError(f"{where}: unknown reactor in {r.by}")
+                if msg.id:
+                    if msg.id in ids:
+                        raise ValueError(f"duplicate slack message id {msg.id}")
+                    ids.add(msg.id)
         return self
 
     @classmethod
