@@ -4,6 +4,7 @@
     world fork worlds/tandem runs/r1
     world serve runs/r1 --port 8787
     world diff worlds/tandem runs/r1
+    world publish runs/r1 --name tandem --watch
 """
 
 from __future__ import annotations
@@ -17,6 +18,16 @@ from world.config import default_ci_mode, load_dotenv
 
 load_dotenv()
 app = typer.Typer(no_args_is_help=True, add_completion=False)
+VIEWER_URL = "https://world.auditmyagent.dev"
+
+
+def _viewer_token() -> str:
+    import os
+
+    token = os.environ.get("WORLD_VIEWER_TOKEN")
+    if not token:
+        raise typer.BadParameter("set WORLD_VIEWER_TOKEN (in .env) to the viewer's PUBLISH_TOKEN")
+    return token
 CI_HELP = "daytona | local | off (default: daytona if DAYTONA_API_KEY is set, else local)"
 
 
@@ -55,9 +66,24 @@ def fork(src: Path, dst: Path):
 @app.command()
 def serve(world_dir: Path, host: str = "127.0.0.1", port: int = 8787,
           ci: str = typer.Option(None, help=CI_HELP),
-          agent_ui: str = typer.Option(None, help="URL of the agent's own console, shown in the Agent tab")):
+          agent_ui: str = typer.Option(None, help="URL of the agent's own console, shown in the Agent tab"),
+          publish: str = typer.Option(None, help="Also keep a read-only copy up to date in the viewer under "
+                                                 "this name (see `world publish`)"),
+          viewer: str = typer.Option(VIEWER_URL, help="Viewer URL for --publish")):
     """Serve a world over HTTP: Composio-compatible tools, git, Slack's Web API and the inspector UI at /ui."""
     import os
+    import threading
+
+    if publish:
+        token = _viewer_token()
+
+        def run() -> None:
+            from world.core.world import World as W
+            from world.publish import watch
+
+            watch(W(world_dir), viewer, token, publish, log=lambda m: typer.echo(m, err=True))
+
+        threading.Thread(target=run, daemon=True, name="publish").start()
 
     if agent_ui:
         os.environ["WORLD_AGENT_UI"] = agent_ui
@@ -70,6 +96,22 @@ def serve(world_dir: Path, host: str = "127.0.0.1", port: int = 8787,
     os.environ.setdefault("WORLD_BASE_URL", f"http://{host}:{port}")
     typer.echo(f"world {world_dir} on http://{host}:{port}  (inspector: http://{host}:{port}/ui)")
     uvicorn.run(create_app(World(world_dir), ci_mode=ci or default_ci_mode()), host=host, port=port, log_level="warning")
+
+
+@app.command(name="publish")
+def publish_cmd(world_dir: Path, name: str = typer.Option(..., help="Name in the viewer, e.g. tandem"),
+                viewer: str = typer.Option(VIEWER_URL, help="Viewer URL"),
+                watch: bool = typer.Option(False, help="Keep publishing whenever the world changes"),
+                every: float = typer.Option(5.0, help="With --watch: seconds between checks")):
+    """Publish a read-only snapshot of a world to the hosted viewer (needs WORLD_VIEWER_TOKEN)."""
+    from world.core.world import World
+    from world.publish import publish, watch as do_watch
+
+    token = _viewer_token()
+    if watch:
+        do_watch(World(world_dir), viewer, token, name, every=every)
+    else:
+        publish(World(world_dir), viewer, token, name)
 
 
 @app.command()

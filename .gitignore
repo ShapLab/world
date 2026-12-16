@@ -11,3 +11,8 @@ runs/
 *.db
 .DS_Store
 worlds/
+
+# Viewer (Cloudflare Worker)
+viewer/node_modules/
+viewer/.wrangler/
+viewer/.dev.vars

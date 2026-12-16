@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Read-only viewer for published worlds: `world publish` uploads snapshots here.
+  "name": "world-viewer",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "workers_dev": false,
+  "routes": [{ "pattern": "world.auditmyagent.dev", "custom_domain": true }],
+  // The inspector's own files (src/world/ui/static) are bundled as text, so the
+  // viewer and `world serve` always show the same UI.
+  "rules": [{ "type": "Text", "globs": ["**/ui/static/*.html", "**/ui/static/*.css", "**/ui/static/*.js"], "fallthrough": false }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "world-viewer",
+      "database_id": "c50c40b4-4101-4c47-888f-1a6498aea0c6",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "world-viewer-blobs" }]
+  // Secret, set with `wrangler secret put PUBLISH_TOKEN`: required to publish.
+}

@@ -142,3 +142,7 @@ iframe.agentui { width: 100%; height: calc(100vh - 200px); border: 1px solid var
   border-radius: 8px; max-width: 480px; font-size: 13px; }
 #toast.bad { background: var(--bad); }
 .empty { padding: 24px; text-align: center; color: var(--muted); }
+
+/* Read-only snapshots in the hosted viewer: no controls that change the world. */
+.readonly .rw { display: none !important; }
+#ro { margin-right: 6px; }

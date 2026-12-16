@@ -4,6 +4,10 @@
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const main = $("#main");
+// The hosted viewer (viewer/ in this repo) serves published snapshots: same API, read-only.
+const API = window.WORLD_API || "/ui/api";
+const READONLY = !!window.WORLD_READONLY;
+if (READONLY) document.body.classList.add("readonly");
 let O = null;            // overview: people, agent, repos, stats
 let lastStats = "";
 let busy = false;
@@ -11,7 +15,7 @@ let busy = false;
 // ---------- helpers ----------------------------------------------------------
 
 async function api(path, opts = {}) {
-  const r = await fetch("/ui/api" + path, {
+  const r = await fetch(API + path, {
     headers: { "content-type": "application/json" }, ...opts,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
@@ -70,6 +74,10 @@ function ago(iso) {
   if (s < 129600) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
+function sinceReal(iso) {
+  const s = (Date.now() - new Date(iso)) / 1000;
+  return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`;
+}
 const isAgent = (login) => login && O && login === O.agent;
 const who = (login) => `<span class="who ${isAgent(login) ? "agent" : ""}">${esc(login || "?")}</span>`;
 const pill = (text, cls = "") => `<span class="pill ${cls}">${esc(text)}</span>`;
@@ -90,6 +98,12 @@ async function loadOverview() {
   $("#company").textContent = O.name;
   document.title = `${O.name} · world`;
   $("#clock").textContent = when(O.now) + " UTC";
+  if (READONLY) {
+    const ro = $("#ro");
+    ro.hidden = false;
+    ro.textContent = O.published_at ? `read-only · published ${sinceReal(O.published_at)}` : "read-only";
+    ro.title = O.published_at ? `Snapshot published ${new Date(O.published_at).toLocaleString()}` : "";
+  }
   const sel = $("#actor");
   if (!sel.options.length) {
     const humans = O.people.filter((p) => !p.is_bot);
@@ -200,7 +214,7 @@ VIEWS.slack = async ([cid, hl]) => {
       <div>
         <div class="meta">${who(m.author.login)} <span class="small muted" title="ts ${m.ts}">${when(+m.ts)}</span>
           ${m.edited ? '<span class="small muted">(edited)</span>' : ""}
-          <span class="actions">
+          <span class="actions rw">
             ${inThread ? "" : `<button data-reply="${m.ts}" title="Reply in thread as ${esc(me)}">reply</button>`}
             <button data-react="${m.ts}" title="React :eyes: as ${esc(me)}">👀</button>
             <button data-react="${m.ts}" data-emoji="white_check_mark" title="React :white_check_mark: as ${esc(me)}">✅</button>
@@ -218,8 +232,8 @@ VIEWS.slack = async ([cid, hl]) => {
       <div class="side">
         ${side(channels.filter((c) => c.kind !== "im"), "Channels")}
         ${side(channels.filter((c) => c.kind === "im"), "Direct messages")}
-        <div class="group">Start</div>
-        <a href="javascript:void 0" id="dm-agent"><span>DM ${esc(O.agent)} as ${esc(me)}</span></a>
+        <div class="group rw">Start</div>
+        <a href="javascript:void 0" id="dm-agent" class="rw"><span>DM ${esc(O.agent)} as ${esc(me)}</span></a>
       </div>
       <div>
         <div class="chan-head"><h1>${ch.kind === "im" ? "" : "#"}${esc(ch.name)}</h1>
@@ -227,7 +241,7 @@ VIEWS.slack = async ([cid, hl]) => {
         <div class="small muted" style="margin-bottom:8px">${ch.members.length} members: ${ch.members.map(who).join(", ")}
           ${ch.members.includes(O.agent) ? "" : ` · ${pill("agent not in channel", "warn")}`}</div>
         <div class="feed">${ch.messages.map((m) => msg(m)).join("") || '<div class="empty">No messages yet</div>'}</div>
-        <div class="composer">
+        <div class="composer rw">
           ${target ? `<div class="small">Replying in thread to ${who(target.author.login)}: <span class="muted">${esc(target.text.slice(0, 80))}</span> <a href="javascript:void 0" id="unthread">cancel</a></div>` : ""}
           <textarea data-keep="slack-${ch.id}" id="compose" placeholder="${isMember ? `Message as ${me}. Use @login to mention, e.g. @${O.agent}` : `${me} is not a member of this channel`}" ${isMember ? "" : "disabled"}></textarea>
           <div class="row"><button class="primary" id="post" ${isMember ? "" : "disabled"}>Post as ${esc(me)}</button>
@@ -279,8 +293,8 @@ VIEWS.github = async (parts) => {
     main.innerHTML = head + `
       <div class="filters">
         ${["open", "closed", "all"].map((s) => `<a href="${base}/items?state=${s}" class="pill ${s === state ? "ok" : ""}">${s}</a>`).join("")}
-        <span class="spacer"></span><button id="newissue">New issue as ${esc(currentActor())}</button></div>
-      <div id="newform" hidden class="actbox"><input id="ni-title" data-keep="ni-title" placeholder="Title" style="width:100%">
+        <span class="spacer"></span><button id="newissue" class="rw">New issue as ${esc(currentActor())}</button></div>
+      <div id="newform" hidden class="actbox rw"><input id="ni-title" data-keep="ni-title" placeholder="Title" style="width:100%">
         <textarea id="ni-body" data-keep="ni-body" placeholder="Describe it the way this person would" style="margin-top:6px"></textarea>
         <div class="row"><button class="primary" id="ni-go">Open issue</button></div></div>
       <div class="card" style="padding:0"><table>
@@ -369,7 +383,7 @@ async function issueView(owner, repo, n, head, R) {
         <td>${esc(c.commit.message.split("\n")[0])}</td><td>${who(c.author?.login || c.commit.author.name)}</td>
         <td class="small muted">${when(c.commit.author.date)}</td></tr>`).join("")}</table></div>
       <h2>Files changed (${d.files.length})</h2>${diffHtml(d.files)}` : ""}
-    <div class="actbox">
+    <div class="actbox rw">
       <div class="small muted">Acting as ${who(me)}</div>
       <textarea id="cbody" data-keep="c-${owner}-${repo}-${n}" placeholder="Comment as ${esc(me)}"></textarea>
       <div class="row">
@@ -488,6 +502,7 @@ VIEWS.agent = async () => {
       </div>
       <div class="card"><h2>Agent console</h2>
         ${O.agent_ui ? `<a href="${esc(O.agent_ui)}" target="_blank">${esc(O.agent_ui)}</a> <span class="small muted">sessions, transcripts, run controls</span>`
+          : READONLY ? `<div class="small muted">The agent's own sessions and transcripts live in the agent and aren't published here.</div>`
           : `<div class="small muted">The agent's own sessions and transcripts live in the agent. Start the world with <code>--agent-ui http://127.0.0.1:9000/ui</code> to show Glicko's console here.</div>`}
       </div>
     </div>

@@ -64,6 +64,19 @@ issues, comment, review, merge. These actions go through the same tools an agent
 real events and appear in the trace. The clock buttons move world time forward, which fires the
 agent's cron triggers.
 
+## Hosted viewer
+
+https://world.auditmyagent.dev shows read-only snapshots of worlds: the same inspector, with the
+controls that change the world hidden. Runs still happen locally, with CI in Daytona; publishing only
+uploads what the inspector would show.
+
+```sh
+uv run world publish runs/r1 --name tandem --watch   # or: world serve runs/r1 --publish tandem
+```
+
+This needs `WORLD_VIEWER_TOKEN` in `.env`. See [viewer/README.md](viewer/README.md) for how it works
+and how to deploy it.
+
 ## Simulated Slack
 
 The Slack workspace is built from the plan's `slack:` section: channels, members, and messages with
