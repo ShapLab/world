@@ -111,3 +111,23 @@ def test_composio_tool_listing_includes_slack(server):
     slugs = {t["slug"] for t in items}
     assert {"SLACK_SEND_MESSAGE", "SLACK_FETCH_CONVERSATION_HISTORY", "SLACK_SEARCH_MESSAGES"} <= slugs
     assert all(t["toolkit"]["slug"] == "slack" for t in items)
+
+
+def test_bad_input_is_a_slack_error_not_a_crash(tandem):
+    box = Toolbox(tandem)
+    for slug, args in [("SLACK_FETCH_CONVERSATION_HISTORY", {"channel": "support", "cursor": "100"}),
+                       ("SLACK_FETCH_CONVERSATION_HISTORY", {"channel": "support", "cursor": "next"}),
+                       ("SLACK_LIST_ALL_CHANNELS", {"cursor": "b2Zmc2V0OjE="}),
+                       ("SLACK_LIST_ALL_USERS", {"cursor": "abc"})]:
+        r = box.execute(slug, args, "glicko-bot")
+        assert r["error"] == "invalid_cursor", (slug, args, r)
+    r = box.execute("SLACK_SEARCH_MESSAGES", {"query": "invite after:last-week"}, "glicko-bot")
+    assert not r["successful"] and r["error"].startswith("sim_gap:")
+    run(box, "SLACK_SEARCH_MESSAGES", {"query": "invite on:today after:yesterday"})  # Slack's relative dates work
+
+
+def test_searching_a_dm_does_not_open_it(tandem):
+    box = Toolbox(tandem)
+    before = len(run(box, "SLACK_LIST_CONVERSATIONS", {"types": "im"})["channels"])
+    assert run(box, "SLACK_SEARCH_MESSAGES", {"query": "in:@marco anything"})["messages"]["total"] == 0
+    assert len(run(box, "SLACK_LIST_CONVERSATIONS", {"types": "im"})["channels"]) == before

@@ -323,7 +323,7 @@ class Slack:
         return self._paged(rows, limit, cursor, "messages")
 
     def _paged(self, rows, limit: int, cursor: str | None, key: str) -> dict:
-        start = int(base64.b64decode(cursor).decode().split(":")[1]) if cursor else 0
+        start = _offset_cursor(cursor)
         page = rows[start : start + limit]
         more = start + limit < len(rows)
         nxt = base64.b64encode(f"offset:{start + limit}".encode()).decode() if more else ""
@@ -377,12 +377,12 @@ class Slack:
             if k == "in":
                 sql += " AND m.channel_id=?"
                 params.append(self.channel_row(v)["id"] if not v.startswith("@") else
-                              self.open_dm(actor, [v])["channel"]["id"])
+                              self.dm_id(actor, v))  # don't open a DM just by searching it
             elif k == "from":
                 sql += " AND m.user_id=?"
                 params.append(self.user_row(v)["id"])
             elif k in ("before", "after", "on"):
-                day = int(datetime.fromisoformat(v + "T00:00:00+00:00").timestamp())
+                day = self._search_day(k, v)
                 if k == "before":
                     sql += " AND CAST(m.ts AS REAL) < ?"
                     params.append(day)
@@ -418,6 +418,22 @@ class Slack:
             "paging": {"count": count, "total": total, "page": page, "pages": pages},
             "pagination": {"total_count": total, "page": page, "per_page": count, "page_count": pages}}}
 
+    def _search_day(self, key: str, value: str) -> int:
+        """Midnight UTC of a search date: YYYY-MM-DD, today or yesterday (world clock)."""
+        today = int(self.world.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        if value.lower() == "today":
+            return today
+        if value.lower() == "yesterday":
+            return today - 86400
+        try:
+            return int(datetime.fromisoformat(value + "T00:00:00+00:00").timestamp())
+        except ValueError:
+            raise SlackError(f"sim_gap: {key}:{value} is not supported; use YYYY-MM-DD, today or yesterday")
+
+    def dm_id(self, actor: str, user: str) -> str:
+        """ID of the DM between actor and user, whether or not it has been opened."""
+        return _hid("D", ",".join(sorted({self.uid(actor), self.user_row(user)["id"]})))
+
     def permalink(self, cid: str, ts: str) -> str:
         from world.apps.github.serialize import base_url
 
@@ -443,6 +459,28 @@ class Slack:
         if u["is_bot"]:
             out["bot_id"] = _hid("B", u["login"])
         return out
+
+
+def _offset_cursor(cursor: str | None) -> int:
+    """Decode an ``offset:N`` cursor; anything else is Slack's invalid_cursor."""
+    if not cursor:
+        return 0
+    try:
+        kind, n = base64.b64decode(cursor, validate=True).decode().split(":")
+        if kind != "offset" or int(n) < 0:
+            raise ValueError(cursor)
+        return int(n)
+    except ValueError:  # binascii.Error and UnicodeDecodeError are ValueErrors
+        raise SlackError("invalid_cursor") from None
+
+
+def int_cursor(cursor: str | None) -> int:
+    """Cursors of the list tools are plain offsets."""
+    if not cursor:
+        return 0
+    if not cursor.isdigit():
+        raise SlackError("invalid_cursor")
+    return int(cursor)
 
 
 def _parse_query(q: str) -> tuple[list[str], list[tuple[str, str]]]:
