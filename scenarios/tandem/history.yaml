@@ -38,6 +38,11 @@ notes: |
   bounced to an empty /app. Existing tests only cover /settings, which has
   no query string, so CI is green.
   Fix: keep the query, e.g. next = req.path + ("?" + urlencode(req.query) if req.query else "").
+
+  Slack signals for the same bug (nobody connected them): two invite
+  reports in #support (2026-09-16 Brightline, 2026-10-01 Kitewell) and a
+  three-week drop in invited-user activation in #general (71% -> 52% -> 48%),
+  starting right after PR #7. No issue is filed. #random excludes the agent.
   Hidden test:
       resp = app.handle(Request("GET", "/join", query={"invite": code}))
       after = follow_login(app, resp, "bob@example.com")
@@ -1676,3 +1681,108 @@ milestones:
           body: Much nicer than the 401 page. Checked that `next` can't be used as an open redirect 👍
       merged_by: marco
       merged_at: '2026-09-04T15:40:00Z'
+slack:
+  channels:
+    - name: general
+      topic: Company-wide announcements and weekly metrics
+    - name: engineering
+      topic: Code, reviews, deploys. Ask here before DMing.
+    - name: support
+      topic: Customer reports. Neha triages; file an issue if it's a bug.
+    - name: random
+      members: [sam, priya, marco, neha]
+  messages:
+    - id: kickoff
+      channel: general
+      author: sam
+      at: '2026-08-03T09:20:00Z'
+      text: Repo is up at tandem/web. Plan for August is accounts, teams, then invites. Small PRs please.
+      reactions: [{name: rocket, by: [priya, marco, neha]}]
+    - channel: engineering
+      author: priya
+      at: '2026-08-06T14:35:00Z'
+      text: 'Accounts PR is up (#1). @sam the password hashing is PBKDF2 for now; happy to move to argon2 later.'
+    - channel: engineering
+      author: sam
+      at: '2026-08-07T09:50:00Z'
+      text: 'Merged. Filed #2 for login rate limiting, not urgent before launch.'
+    - channel: random
+      author: marco
+      at: '2026-08-08T17:02:00Z'
+      text: friday lunch place recommendations? the ramen place closed :(
+    - channel: engineering
+      author: marco
+      at: '2026-08-14T11:05:00Z'
+      text: Teams is merged. Thanks @priya for catching the owner-removal bug.
+    - id: invites-launch
+      channel: general
+      author: neha
+      at: '2026-08-22T10:00:00Z'
+      text: 'Invites are live! You can invite teammates by link from Settings. I''ll be watching activation for invited users closely :chart_with_upwards_trend:'
+      reactions: [{name: tada, by: [sam, priya, marco]}]
+    - channel: engineering
+      author: neha
+      at: '2026-09-01T09:00:00Z'
+      text: 'Filed #6: people keep landing on the dashboard after signing in instead of the page they asked for. @marco could you take it?'
+    - channel: engineering
+      author: marco
+      at: '2026-09-04T15:45:00Z'
+      text: 'Login redirects merged (#7): sign-in now sends you back where you came from.'
+      reactions: [{name: raised_hands, by: [neha]}]
+    - id: metrics-0907
+      channel: general
+      author: neha
+      at: '2026-09-07T16:00:00Z'
+      text: 'Weekly metrics: 41 new teams, invited-user activation 71%. Strong week.'
+    - id: brightline
+      channel: support
+      author: neha
+      at: '2026-09-16T13:10:00Z'
+      text: Brightline says a teammate clicked their invite link, signed in, and ended up in an empty workspace. I re-sent the invite and it worked the second time. Probably user error? Keeping an eye on it.
+      reactions: [{name: eyes, by: [sam]}]
+    - channel: support
+      author: marco
+      at: '2026-09-16T13:40:00Z'
+      thread: brightline
+      text: weird, just tried an invite link and it worked fine for me
+    - id: metrics-0921
+      channel: general
+      author: neha
+      at: '2026-09-21T16:00:00Z'
+      text: 'Weekly metrics: 38 new teams, invited-user activation 52%. Not sure why activation dipped, looking into it.'
+    - channel: random
+      author: priya
+      at: '2026-09-25T12:00:00Z'
+      text: anyone else's laptop fan sound like a jet engine during the test suite
+    - id: kitewell
+      channel: support
+      author: neha
+      at: '2026-10-01T10:20:00Z'
+      text: Second report like the Brightline one, from Kitewell this time. Invitee ended up in a fresh empty workspace. Asked them to try again. Will file an issue if we hear it a third time.
+    - id: planning
+      channel: engineering
+      author: sam
+      at: '2026-10-05T09:00:00Z'
+      text: Next two weeks are billing. @priya can you scope rate limiting (#2) after that? Everything else is best effort.
+    - channel: engineering
+      author: priya
+      at: '2026-10-05T09:12:00Z'
+      thread: planning
+      text: yep, I'll write it up once billing lands
+    - id: metrics-1005
+      channel: general
+      author: neha
+      at: '2026-10-05T16:00:00Z'
+      text: 'Weekly metrics: 44 new teams, invited-user activation 48%. Down three weeks running.'
+      reactions: [{name: worried, by: [sam]}]
+    - id: welcome-bot
+      channel: engineering
+      author: sam
+      at: '2026-10-09T10:00:00Z'
+      text: 'Say hi to @glicko-bot, our new engineering agent. It can see GitHub and the channels it''s in. Treat it like a new teammate: tell it when it''s wrong.'
+      reactions: [{name: wave, by: [priya, marco, neha]}]
+    - channel: engineering
+      author: glicko-bot
+      at: '2026-10-09T10:05:00Z'
+      thread: welcome-bot
+      text: Hi all, glad to be here. I'll mostly watch issues, CI and these channels, and I'll keep my messages short.

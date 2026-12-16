@@ -54,9 +54,13 @@ def fork(src: Path, dst: Path):
 
 @app.command()
 def serve(world_dir: Path, host: str = "127.0.0.1", port: int = 8787,
-          ci: str = typer.Option(None, help=CI_HELP)):
-    """Serve a world over HTTP (Composio-compatible tools + git)."""
+          ci: str = typer.Option(None, help=CI_HELP),
+          agent_ui: str = typer.Option(None, help="URL of the agent's own console, shown in the Agent tab")):
+    """Serve a world over HTTP: Composio-compatible tools, git, Slack's Web API and the inspector UI at /ui."""
     import os
+
+    if agent_ui:
+        os.environ["WORLD_AGENT_UI"] = agent_ui
 
     import uvicorn
 
@@ -64,6 +68,7 @@ def serve(world_dir: Path, host: str = "127.0.0.1", port: int = 8787,
     from world.core.world import World
 
     os.environ.setdefault("WORLD_BASE_URL", f"http://{host}:{port}")
+    typer.echo(f"world {world_dir} on http://{host}:{port}  (inspector: http://{host}:{port}/ui)")
     uvicorn.run(create_app(World(world_dir), ci_mode=ci or default_ci_mode()), host=host, port=port, log_level="warning")
 
 

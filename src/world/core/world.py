@@ -121,6 +121,14 @@ class World:
     def meta(self) -> dict[str, Any]:
         return json.loads((self.root / "meta.json").read_text())
 
+    def update_meta(self, **kv: Any) -> None:
+        (self.root / "meta.json").write_text(json.dumps({**self.meta, **kv}, indent=2))
+
+    @property
+    def history_last_event(self) -> int:
+        """Events up to this id are the built history; later ones happened in a run."""
+        return int(self.meta.get("history_last_event", 0))
+
     @property
     def agent_login(self) -> str:
         return self.meta["agent_login"]
@@ -133,9 +141,10 @@ class World:
     def _ensure_schemas(self) -> None:
         # Apps register their schema here so any world opens with every table.
         from world.apps.github.schema import SCHEMA as GITHUB_SCHEMA
+        from world.apps.slack.schema import SCHEMA as SLACK_SCHEMA
 
         with self._lock:
-            self._conn.executescript(CORE_SCHEMA + GITHUB_SCHEMA)
+            self._conn.executescript(CORE_SCHEMA + GITHUB_SCHEMA + SLACK_SCHEMA)
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:

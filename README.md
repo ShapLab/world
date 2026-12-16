@@ -27,7 +27,7 @@ ANTHROPIC_API_KEY=...    # world generate
 uv sync
 uv run world build scenarios/tandem/history.yaml worlds/tandem   # build a world from its history
 uv run world fork worlds/tandem runs/r1                          # copy it for one run
-uv run world serve runs/r1 --port 8787                           # tools + git over HTTP
+uv run world serve runs/r1 --port 8787                           # tools, git, Slack API and the inspector UI
 uv run world diff worlds/tandem runs/r1                          # what the run changed
 uv run pytest                                                    # test suite
 ```
@@ -44,6 +44,42 @@ curl localhost:8787/world/tool_calls      # every tool call made against the wor
 curl -X POST localhost:8787/world/webhooks -d '{"url": "http://localhost:9000/webhooks/composio"}' \
   -H 'content-type: application/json'     # push new events to the agent
 ```
+
+## Inspector UI
+
+Open `http://localhost:8787/ui` while a world is served. It updates live as the agent works.
+
+- **Overview**: the company, its people and apps, what has happened since the run began.
+- **Slack**: every channel and DM with threads and reactions. Channels the agent isn't in are greyed
+  out, because it never hears about them.
+- **GitHub**: issues and PRs with reviews, checks and diffs; commits by branch; a code browser.
+- **Timeline**: every event in the world, and whether it was delivered to the agent. Click a row for
+  its payload.
+- **Trace**: every API call, by anyone. This is what a grader sees.
+- **Agent**: what the agent did in the world, its tool calls, and its own console
+  (`world serve ... --agent-ui http://127.0.0.1:9000/ui` embeds Glicko's).
+
+**Act as** (top right) lets you play any teammate: post or reply in Slack, react, DM the agent, open
+issues, comment, review, merge. These actions go through the same tools an agent uses, so they create
+real events and appear in the trace. The clock buttons move world time forward, which fires the
+agent's cron triggers.
+
+## Simulated Slack
+
+The Slack workspace is built from the plan's `slack:` section: channels, members, and messages with
+threads and reactions, on the same timeline as the git history. Mention people as `@login` in a plan.
+
+- **Composio tools**: `SLACK_SEND_MESSAGE`, `SLACK_FETCH_CONVERSATION_HISTORY`,
+  `SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION`, `SLACK_SEARCH_MESSAGES`, `SLACK_OPEN_DM`, reactions,
+  channels and users, 24 tools in all. `data` is Slack's own response body.
+- **Slack Web API**: `POST /slack/api/<method>` (`chat.postMessage`, `conversations.history`,
+  `search.messages`...). Use the token `xoxb-world-<login>` to act as that user. Methods the
+  simulation doesn't implement answer `unknown_method` and are recorded, so gaps are visible.
+- **Triggers**: `SLACK_CHANNEL_MESSAGE_RECEIVED`, `SLACK_DIRECT_MESSAGE_RECEIVED`,
+  `SLACK_MESSAGE_REACTION_ADDED` / `_REMOVED`, `SLACK_CHANNEL_CREATED`. Like a real Slack app, the
+  agent only receives events from conversations it is a member of.
+- **Permissions**: anyone can read public channels. Private channels and DMs are visible only to
+  their members. Posting requires membership (`not_in_channel`).
 
 ## Simulated GitHub
 
@@ -91,6 +127,9 @@ green; `hidden_tests/` catches it.
   set `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE` from the world clock.
 - CI finishes instantly in virtual time.
 - No branch protection, requested reviewers, or review-comment threads yet.
+- Slack has no group DMs, files, Block Kit or scheduled messages yet; these answer with a clear error.
+- `html_url`s point at the world (`http://localhost:8787/github/...`, which opens in the inspector).
+  Agents sometimes write `github.com` links in messages instead.
 
 ## Layout
 
