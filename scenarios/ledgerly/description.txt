@@ -1,0 +1,5 @@
+Ledgerly: a three-person startup building a small invoicing library and service for freelancers
+(create invoices, line items, taxes, currency formatting, payment status). Python, stdlib only.
+People: a founder-engineer who moves fast, a careful backend engineer who owns money math, and a
+part-time product person who files issues. Plant one realistic bug in money handling that the tests
+don't catch (for example rounding or tax applied in the wrong order).

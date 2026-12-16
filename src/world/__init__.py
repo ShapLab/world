@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from world!")
+"""world: a simulated company for evaluating proactive agents."""

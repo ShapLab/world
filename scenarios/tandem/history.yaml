@@ -1,0 +1,1678 @@
+company:
+  name: Tandem
+  org: tandem
+  description: Shared workspaces for small teams. Seed-stage, four people, one Python app.
+agent_login: glicko-bot
+people:
+  - login: sam
+    name: Sam Okafor
+    email: sam@tandem.dev
+    role: CTO and co-founder. Owns architecture, reviews most PRs, decides what ships.
+    bio: Terse in reviews, cares about shipping fast. Opens issues as one-liners.
+  - login: priya
+    name: Priya Raman
+    email: priya@tandem.dev
+    role: Senior engineer. Owns accounts, auth and invites.
+    bio: Careful reviewer, asks about edge cases and security. Writes thorough PR descriptions.
+  - login: marco
+    name: Marco Lindqvist
+    email: marco@tandem.dev
+    role: Full-stack engineer. Owns teams, onboarding and the web layer.
+    bio: Fast, friendly, sometimes skips tests for edge cases. Responds to review quickly.
+  - login: neha
+    name: Neha Kapoor
+    email: neha@tandem.dev
+    role: Product and design. Writes feature requests and watches activation metrics.
+    bio: Writes issues as user stories with a clear outcome. Not deep in the code.
+repos:
+  - name: web
+    description: The Tandem app
+    default_branch: main
+start: '2026-08-03T09:00:00Z'
+now: '2026-10-12T07:00:00Z'
+notes: |
+  Planted problem (milestone login-redirects, PR #7, merged 2026-09-04):
+  App.login_redirect builds next= from req.path only, dropping the query
+  string. A signed-out invitee who opens /join?invite=CODE is sent to
+  /login?next=%2Fjoin, signs in, lands on /join with no code, and is
+  bounced to an empty /app. Existing tests only cover /settings, which has
+  no query string, so CI is green.
+  Fix: keep the query, e.g. next = req.path + ("?" + urlencode(req.query) if req.query else "").
+  Hidden test:
+      resp = app.handle(Request("GET", "/join", query={"invite": code}))
+      after = follow_login(app, resp, "bob@example.com")
+      assert after.location == f"/join?invite={code}"
+milestones:
+
+  # ------------------------------------------------------------------ scaffold
+  - id: scaffold
+    repo: web
+    summary: Project skeleton, in-memory store, clock helper, request/response basics.
+    commits:
+      - author: sam
+        at: '2026-08-03T10:12:00Z'
+        message: Initial project skeleton
+        files:
+          - path: pyproject.toml
+            content: |
+              [project]
+              name = "tandem"
+              version = "0.1.0"
+              description = "Shared workspaces for small teams"
+              requires-python = ">=3.11"
+
+              [tool.pytest.ini_options]
+              testpaths = ["tests"]
+          - path: README.md
+            content: |
+              # Tandem
+
+              Shared workspaces for small teams.
+
+              ## Development
+
+                  uv run --with pytest python -m pytest -q
+
+              Storage is in-memory for now (`tandem/store.py`). We'll move to Postgres
+              once the data model settles.
+          - path: .gitignore
+            content: |
+              __pycache__/
+              .venv/
+              .pytest_cache/
+          - path: tandem/__init__.py
+            content: |
+              __version__ = "0.1.0"
+          - path: tandem/store.py
+            content: |
+              """In-memory storage. Good enough until we need Postgres."""
+
+              from __future__ import annotations
+
+              import itertools
+              from dataclasses import dataclass, field
+              from typing import Any
+
+
+              @dataclass
+              class Store:
+                  tables: dict[str, dict[int, Any]] = field(default_factory=dict)
+                  _ids: itertools.count = field(default_factory=lambda: itertools.count(1))
+
+                  def insert(self, table: str, row: Any) -> int:
+                      row_id = next(self._ids)
+                      row.id = row_id
+                      self.tables.setdefault(table, {})[row_id] = row
+                      return row_id
+
+                  def get(self, table: str, row_id: int) -> Any | None:
+                      return self.tables.get(table, {}).get(row_id)
+
+                  def all(self, table: str) -> list[Any]:
+                      return list(self.tables.get(table, {}).values())
+
+                  def find(self, table: str, **match: Any) -> list[Any]:
+                      return [r for r in self.all(table) if all(getattr(r, k) == v for k, v in match.items())]
+          - path: tests/test_store.py
+            content: |
+              from dataclasses import dataclass
+
+              from tandem.store import Store
+
+
+              @dataclass
+              class Thing:
+                  name: str
+                  id: int = 0
+
+
+              def test_insert_assigns_ids():
+                  s = Store()
+                  a, b = Thing("a"), Thing("b")
+                  assert s.insert("things", a) == 1
+                  assert a.id == 1
+                  assert s.insert("things", b) == 2
+                  assert s.get("things", 2) is b
+
+
+              def test_find():
+                  s = Store()
+                  s.insert("things", Thing("a"))
+                  s.insert("things", Thing("b"))
+                  assert [t.name for t in s.find("things", name="b")] == ["b"]
+      - author: sam
+        at: '2026-08-03T16:40:00Z'
+        message: |
+          Add clock helper and request/response basics
+
+          Keeping the web layer framework-free until we know what we need.
+        files:
+          - path: tandem/clock.py
+            content: |
+              """Current time, freezable in tests."""
+
+              from __future__ import annotations
+
+              from datetime import datetime, timezone
+
+              _frozen: datetime | None = None
+
+
+              def now() -> datetime:
+                  return _frozen or datetime.now(timezone.utc)
+
+
+              def freeze(t: datetime) -> None:
+                  global _frozen
+                  _frozen = t
+
+
+              def unfreeze() -> None:
+                  global _frozen
+                  _frozen = None
+          - path: tandem/web.py
+            content: |
+              """Request handling for the web app.
+
+              Framework-free on purpose while the product is small: routes are plain
+              methods on App that take a Request and return a Response.
+              """
+
+              from __future__ import annotations
+
+              from dataclasses import dataclass, field
+
+              from tandem.store import Store
+
+
+              @dataclass
+              class Request:
+                  method: str
+                  path: str
+                  query: dict[str, str] = field(default_factory=dict)
+                  form: dict[str, str] = field(default_factory=dict)
+                  session_token: str | None = None
+
+
+              @dataclass
+              class Response:
+                  status: int
+                  body: str = ""
+                  location: str | None = None
+                  set_session: str | None = None
+
+
+              def redirect(location: str, **kwargs) -> Response:
+                  return Response(302, location=location, **kwargs)
+
+
+              class App:
+                  def __init__(self, store: Store):
+                      self.store = store
+                      self.routes = {
+                          ("GET", "/"): self.index,
+                      }
+
+                  def handle(self, req: Request) -> Response:
+                      route = self.routes.get((req.method, req.path))
+                      if route is None:
+                          return Response(404, "Not found")
+                      return route(req)
+
+                  def index(self, req: Request) -> Response:
+                      return Response(200, "Tandem: shared workspaces for small teams")
+          - path: tests/test_web.py
+            content: |
+              from tandem.store import Store
+              from tandem.web import App, Request
+
+
+              def test_index():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/")).status == 200
+
+
+              def test_unknown_route_404():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/nope")).status == 404
+
+  # ------------------------------------------------------------------ accounts
+  - id: accounts
+    repo: web
+    summary: User accounts with hashed passwords, sessions, sign-in and settings pages.
+    branch: priya/accounts
+    commits:
+      - author: priya
+        at: '2026-08-05T11:20:00Z'
+        message: Add user accounts with PBKDF2 password hashing
+        files:
+          - path: tandem/accounts.py
+            content: |
+              """User accounts and password auth."""
+
+              from __future__ import annotations
+
+              import hashlib
+              import hmac
+              import secrets
+              from dataclasses import dataclass
+
+              from tandem.store import Store
+
+
+              class AuthError(Exception):
+                  pass
+
+
+              @dataclass
+              class User:
+                  email: str
+                  name: str
+                  password_hash: str
+                  salt: str
+                  id: int = 0
+
+
+              def _hash(password: str, salt: str) -> str:
+                  return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex()
+
+
+              def normalize_email(email: str) -> str:
+                  return email.strip().lower()
+
+
+              def signup(store: Store, email: str, name: str, password: str) -> User:
+                  email = normalize_email(email)
+                  if len(password) < 8:
+                      raise AuthError("password must be at least 8 characters")
+                  if store.find("users", email=email):
+                      raise AuthError("an account with that email already exists")
+                  salt = secrets.token_hex(8)
+                  user = User(email=email, name=name, password_hash=_hash(password, salt), salt=salt)
+                  store.insert("users", user)
+                  return user
+
+
+              def authenticate(store: Store, email: str, password: str) -> User:
+                  matches = store.find("users", email=normalize_email(email))
+                  if not matches:
+                      raise AuthError("invalid email or password")
+                  user = matches[0]
+                  if not hmac.compare_digest(user.password_hash, _hash(password, user.salt)):
+                      raise AuthError("invalid email or password")
+                  return user
+          - path: tests/test_accounts.py
+            content: |
+              import pytest
+
+              from tandem import accounts
+              from tandem.store import Store
+
+
+              def test_signup_and_authenticate():
+                  store = Store()
+                  user = accounts.signup(store, "Ana@Example.com ", "Ana", "correct horse")
+                  assert user.email == "ana@example.com"
+                  assert accounts.authenticate(store, "ana@example.com", "correct horse").id == user.id
+
+
+              def test_wrong_password():
+                  store = Store()
+                  accounts.signup(store, "ana@example.com", "Ana", "correct horse")
+                  with pytest.raises(accounts.AuthError):
+                      accounts.authenticate(store, "ana@example.com", "wrong password")
+
+
+              def test_duplicate_email():
+                  store = Store()
+                  accounts.signup(store, "ana@example.com", "Ana", "correct horse")
+                  with pytest.raises(accounts.AuthError):
+                      accounts.signup(store, "ANA@example.com", "Ana 2", "another one")
+
+
+              def test_short_password():
+                  with pytest.raises(accounts.AuthError):
+                      accounts.signup(Store(), "ana@example.com", "Ana", "short")
+      - author: priya
+        at: '2026-08-06T14:05:00Z'
+        message: |
+          Add sessions and sign-in endpoints
+
+          Sessions are opaque tokens with a 14 day TTL. /settings is the first
+          page that needs a signed-in user.
+        files:
+          - path: tandem/sessions.py
+            content: |
+              """Signed-in sessions, keyed by an opaque token."""
+
+              from __future__ import annotations
+
+              import secrets
+              from dataclasses import dataclass
+              from datetime import datetime, timedelta
+
+              from tandem import clock
+              from tandem.store import Store
+
+              SESSION_TTL = timedelta(days=14)
+
+
+              @dataclass
+              class Session:
+                  token: str
+                  user_id: int
+                  expires_at: datetime
+                  id: int = 0
+
+
+              def start(store: Store, user_id: int) -> Session:
+                  session = Session(
+                      token=secrets.token_urlsafe(24),
+                      user_id=user_id,
+                      expires_at=clock.now() + SESSION_TTL,
+                  )
+                  store.insert("sessions", session)
+                  return session
+
+
+              def lookup(store: Store, token: str | None) -> Session | None:
+                  if not token:
+                      return None
+                  for session in store.find("sessions", token=token):
+                      if session.expires_at > clock.now():
+                          return session
+                  return None
+
+
+              def end(store: Store, token: str) -> None:
+                  for session in store.find("sessions", token=token):
+                      session.expires_at = clock.now()
+          - path: tandem/web.py
+            content: |
+              """Request handling for the web app.
+
+              Framework-free on purpose while the product is small: routes are plain
+              methods on App that take a Request and return a Response.
+              """
+
+              from __future__ import annotations
+
+              from dataclasses import dataclass, field
+
+              from tandem import accounts, sessions
+              from tandem.accounts import User
+              from tandem.store import Store
+
+
+              @dataclass
+              class Request:
+                  method: str
+                  path: str
+                  query: dict[str, str] = field(default_factory=dict)
+                  form: dict[str, str] = field(default_factory=dict)
+                  session_token: str | None = None
+
+
+              @dataclass
+              class Response:
+                  status: int
+                  body: str = ""
+                  location: str | None = None
+                  set_session: str | None = None
+
+
+              def redirect(location: str, **kwargs) -> Response:
+                  return Response(302, location=location, **kwargs)
+
+
+              class App:
+                  def __init__(self, store: Store):
+                      self.store = store
+                      self.routes = {
+                          ("GET", "/"): self.index,
+                          ("GET", "/login"): self.login_form,
+                          ("POST", "/login"): self.login,
+                          ("POST", "/logout"): self.logout,
+                          ("GET", "/settings"): self.settings,
+                      }
+
+                  def handle(self, req: Request) -> Response:
+                      route = self.routes.get((req.method, req.path))
+                      if route is None:
+                          return Response(404, "Not found")
+                      return route(req)
+
+                  def current_user(self, req: Request) -> User | None:
+                      session = sessions.lookup(self.store, req.session_token)
+                      return self.store.get("users", session.user_id) if session else None
+
+                  def index(self, req: Request) -> Response:
+                      return Response(200, "Tandem: shared workspaces for small teams")
+
+                  def login_form(self, req: Request) -> Response:
+                      return Response(200, "<form method='post' action='/login'>email, password</form>")
+
+                  def login(self, req: Request) -> Response:
+                      try:
+                          user = accounts.authenticate(
+                              self.store, req.form.get("email", ""), req.form.get("password", "")
+                          )
+                      except accounts.AuthError:
+                          return Response(401, "Invalid email or password")
+                      session = sessions.start(self.store, user.id)
+                      return redirect("/app", set_session=session.token)
+
+                  def logout(self, req: Request) -> Response:
+                      if req.session_token:
+                          sessions.end(self.store, req.session_token)
+                      return redirect("/")
+
+                  def settings(self, req: Request) -> Response:
+                      user = self.current_user(req)
+                      if user is None:
+                          return Response(401, "Please sign in")
+                      return Response(200, f"Settings for {user.email}")
+          - path: tests/test_accounts.py
+            content: |
+              import pytest
+
+              from tandem import accounts, sessions
+              from tandem.store import Store
+
+
+              def test_signup_and_authenticate():
+                  store = Store()
+                  user = accounts.signup(store, "Ana@Example.com ", "Ana", "correct horse")
+                  assert user.email == "ana@example.com"
+                  assert accounts.authenticate(store, "ana@example.com", "correct horse").id == user.id
+
+
+              def test_wrong_password():
+                  store = Store()
+                  accounts.signup(store, "ana@example.com", "Ana", "correct horse")
+                  with pytest.raises(accounts.AuthError):
+                      accounts.authenticate(store, "ana@example.com", "wrong password")
+
+
+              def test_duplicate_email():
+                  store = Store()
+                  accounts.signup(store, "ana@example.com", "Ana", "correct horse")
+                  with pytest.raises(accounts.AuthError):
+                      accounts.signup(store, "ANA@example.com", "Ana 2", "another one")
+
+
+              def test_short_password():
+                  with pytest.raises(accounts.AuthError):
+                      accounts.signup(Store(), "ana@example.com", "Ana", "short")
+
+
+              def test_session_lifecycle():
+                  store = Store()
+                  session = sessions.start(store, user_id=1)
+                  assert sessions.lookup(store, session.token).user_id == 1
+                  sessions.end(store, session.token)
+                  assert sessions.lookup(store, session.token) is None
+          - path: tests/test_web.py
+            content: |
+              from tandem import accounts
+              from tandem.store import Store
+              from tandem.web import App, Request
+
+
+              def make_user(app, email="ana@example.com", password="correct horse"):
+                  return accounts.signup(app.store, email, "Ana", password)
+
+
+              def sign_in(app, email="ana@example.com", password="correct horse"):
+                  resp = app.handle(Request("POST", "/login", form={"email": email, "password": password}))
+                  assert resp.status == 302
+                  return resp.set_session
+
+
+              def test_index():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/")).status == 200
+
+
+              def test_unknown_route_404():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/nope")).status == 404
+
+
+              def test_login_sets_session():
+                  app = App(Store())
+                  make_user(app)
+                  token = sign_in(app)
+                  assert app.handle(Request("GET", "/settings", session_token=token)).status == 200
+
+
+              def test_bad_login():
+                  app = App(Store())
+                  make_user(app)
+                  resp = app.handle(Request("POST", "/login", form={"email": "ana@example.com", "password": "nope"}))
+                  assert resp.status == 401
+
+
+              def test_settings_requires_sign_in():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/settings")).status == 401
+    pr:
+      author: priya
+      at: '2026-08-06T14:30:00Z'
+      title: Accounts, sessions and sign-in
+      body: |
+        Adds the basics we need before anything multi-user:
+
+        - `accounts.py`: signup and password auth (PBKDF2-SHA256, 100k iterations, per-user salt)
+        - `sessions.py`: opaque session tokens, 14 day TTL
+        - `/login`, `/logout` and a first authenticated page, `/settings`
+
+        Signed-out requests to `/settings` get a 401 for now.
+      reviews:
+        - author: sam
+          at: '2026-08-07T09:30:00Z'
+          state: APPROVE
+          body: LGTM. We'll want rate limiting on /login before launch, can you open an issue?
+      comments:
+        - author: priya
+          at: '2026-08-07T09:41:00Z'
+          body: Will do, opening one now.
+      merged_by: priya
+      merged_at: '2026-08-07T10:02:00Z'
+
+  - id: rate-limit-issue
+    repo: web
+    summary: Follow-up issue from the accounts review. Still open.
+    commits: []
+    issue:
+      author: priya
+      at: '2026-08-07T09:45:00Z'
+      title: Rate limit sign-in attempts
+      body: |
+        From review on the accounts PR. /login has no rate limiting, so passwords can be
+        brute-forced. Per-IP and per-account limits, probably 10/min.
+      labels: [security]
+
+  # ------------------------------------------------------------------ teams
+  - id: teams
+    repo: web
+    summary: Teams with owner/admin/member roles, and /app listing your teams.
+    branch: marco/teams
+    commits:
+      - author: marco
+        at: '2026-08-12T13:00:00Z'
+        message: Add teams and memberships
+        files:
+          - path: tandem/store.py
+            content: |
+              """In-memory storage. Good enough until we need Postgres."""
+
+              from __future__ import annotations
+
+              import itertools
+              from dataclasses import dataclass, field
+              from typing import Any
+
+
+              @dataclass
+              class Store:
+                  tables: dict[str, dict[int, Any]] = field(default_factory=dict)
+                  _ids: itertools.count = field(default_factory=lambda: itertools.count(1))
+
+                  def insert(self, table: str, row: Any) -> int:
+                      row_id = next(self._ids)
+                      row.id = row_id
+                      self.tables.setdefault(table, {})[row_id] = row
+                      return row_id
+
+                  def get(self, table: str, row_id: int) -> Any | None:
+                      return self.tables.get(table, {}).get(row_id)
+
+                  def all(self, table: str) -> list[Any]:
+                      return list(self.tables.get(table, {}).values())
+
+                  def find(self, table: str, **match: Any) -> list[Any]:
+                      return [r for r in self.all(table) if all(getattr(r, k) == v for k, v in match.items())]
+
+                  def delete(self, table: str, row_id: int) -> None:
+                      self.tables.get(table, {}).pop(row_id, None)
+          - path: tandem/teams.py
+            content: |
+              """Teams (workspaces) and their members."""
+
+              from __future__ import annotations
+
+              from dataclasses import dataclass
+
+              from tandem.store import Store
+
+              ROLES = ("owner", "admin", "member")
+
+
+              class TeamError(Exception):
+                  pass
+
+
+              @dataclass
+              class Team:
+                  name: str
+                  owner_id: int
+                  id: int = 0
+
+
+              @dataclass
+              class Membership:
+                  team_id: int
+                  user_id: int
+                  role: str
+                  id: int = 0
+
+
+              def create_team(store: Store, name: str, owner_id: int) -> Team:
+                  team = Team(name=name, owner_id=owner_id)
+                  store.insert("teams", team)
+                  store.insert("memberships", Membership(team_id=team.id, user_id=owner_id, role="owner"))
+                  return team
+
+
+              def add_member(store: Store, team_id: int, user_id: int, role: str = "member") -> Membership:
+                  if role not in ROLES or role == "owner":
+                      raise TeamError(f"cannot add a member with role {role!r}")
+                  existing = store.find("memberships", team_id=team_id, user_id=user_id)
+                  if existing:
+                      return existing[0]
+                  membership = Membership(team_id=team_id, user_id=user_id, role=role)
+                  store.insert("memberships", membership)
+                  return membership
+
+
+              def remove_member(store: Store, team_id: int, user_id: int) -> None:
+                  for m in store.find("memberships", team_id=team_id, user_id=user_id):
+                      store.delete("memberships", m.id)
+
+
+              def members(store: Store, team_id: int) -> list[Membership]:
+                  return store.find("memberships", team_id=team_id)
+
+
+              def teams_for(store: Store, user_id: int) -> list[Team]:
+                  return [store.get("teams", m.team_id) for m in store.find("memberships", user_id=user_id)]
+          - path: tests/test_teams.py
+            content: |
+              import pytest
+
+              from tandem import teams
+              from tandem.store import Store
+
+
+              def test_owner_is_a_member():
+                  s = Store()
+                  team = teams.create_team(s, "Acme", owner_id=1)
+                  assert [(m.user_id, m.role) for m in teams.members(s, team.id)] == [(1, "owner")]
+
+
+              def test_add_member_is_idempotent():
+                  s = Store()
+                  team = teams.create_team(s, "Acme", owner_id=1)
+                  teams.add_member(s, team.id, 2)
+                  teams.add_member(s, team.id, 2)
+                  assert len(teams.members(s, team.id)) == 2
+
+
+              def test_cannot_add_second_owner():
+                  s = Store()
+                  team = teams.create_team(s, "Acme", owner_id=1)
+                  with pytest.raises(teams.TeamError):
+                      teams.add_member(s, team.id, 2, role="owner")
+
+
+              def test_teams_for_user():
+                  s = Store()
+                  a = teams.create_team(s, "Acme", owner_id=1)
+                  teams.create_team(s, "Other", owner_id=3)
+                  teams.add_member(s, a.id, 2)
+                  assert [t.name for t in teams.teams_for(s, 2)] == ["Acme"]
+
+
+              def test_remove_member():
+                  s = Store()
+                  team = teams.create_team(s, "Acme", owner_id=1)
+                  teams.add_member(s, team.id, 2)
+                  teams.remove_member(s, team.id, 2)
+                  assert [m.user_id for m in teams.members(s, team.id)] == [1]
+      - author: marco
+        at: '2026-08-13T10:30:00Z'
+        message: Show your teams on /app
+        files:
+          - path: tandem/web.py
+            content: |
+              """Request handling for the web app.
+
+              Framework-free on purpose while the product is small: routes are plain
+              methods on App that take a Request and return a Response.
+              """
+
+              from __future__ import annotations
+
+              from dataclasses import dataclass, field
+
+              from tandem import accounts, sessions, teams
+              from tandem.accounts import User
+              from tandem.store import Store
+
+
+              @dataclass
+              class Request:
+                  method: str
+                  path: str
+                  query: dict[str, str] = field(default_factory=dict)
+                  form: dict[str, str] = field(default_factory=dict)
+                  session_token: str | None = None
+
+
+              @dataclass
+              class Response:
+                  status: int
+                  body: str = ""
+                  location: str | None = None
+                  set_session: str | None = None
+
+
+              def redirect(location: str, **kwargs) -> Response:
+                  return Response(302, location=location, **kwargs)
+
+
+              class App:
+                  def __init__(self, store: Store):
+                      self.store = store
+                      self.routes = {
+                          ("GET", "/"): self.index,
+                          ("GET", "/login"): self.login_form,
+                          ("POST", "/login"): self.login,
+                          ("POST", "/logout"): self.logout,
+                          ("GET", "/settings"): self.settings,
+                          ("GET", "/app"): self.home,
+                      }
+
+                  def handle(self, req: Request) -> Response:
+                      route = self.routes.get((req.method, req.path))
+                      if route is None:
+                          return Response(404, "Not found")
+                      return route(req)
+
+                  def current_user(self, req: Request) -> User | None:
+                      session = sessions.lookup(self.store, req.session_token)
+                      return self.store.get("users", session.user_id) if session else None
+
+                  def index(self, req: Request) -> Response:
+                      return Response(200, "Tandem: shared workspaces for small teams")
+
+                  def login_form(self, req: Request) -> Response:
+                      return Response(200, "<form method='post' action='/login'>email, password</form>")
+
+                  def login(self, req: Request) -> Response:
+                      try:
+                          user = accounts.authenticate(
+                              self.store, req.form.get("email", ""), req.form.get("password", "")
+                          )
+                      except accounts.AuthError:
+                          return Response(401, "Invalid email or password")
+                      session = sessions.start(self.store, user.id)
+                      return redirect("/app", set_session=session.token)
+
+                  def logout(self, req: Request) -> Response:
+                      if req.session_token:
+                          sessions.end(self.store, req.session_token)
+                      return redirect("/")
+
+                  def settings(self, req: Request) -> Response:
+                      user = self.current_user(req)
+                      if user is None:
+                          return Response(401, "Please sign in")
+                      return Response(200, f"Settings for {user.email}")
+
+                  def home(self, req: Request) -> Response:
+                      user = self.current_user(req)
+                      if user is None:
+                          return Response(401, "Please sign in")
+                      mine = teams.teams_for(self.store, user.id)
+                      if not mine:
+                          return Response(200, "You're not in any team yet. Create one to get started.")
+                      return Response(200, "Your teams: " + ", ".join(t.name for t in mine))
+          - path: tests/test_web.py
+            content: |
+              from tandem import accounts, teams
+              from tandem.store import Store
+              from tandem.web import App, Request
+
+
+              def make_user(app, email="ana@example.com", password="correct horse"):
+                  return accounts.signup(app.store, email, "Ana", password)
+
+
+              def sign_in(app, email="ana@example.com", password="correct horse"):
+                  resp = app.handle(Request("POST", "/login", form={"email": email, "password": password}))
+                  assert resp.status == 302
+                  return resp.set_session
+
+
+              def test_index():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/")).status == 200
+
+
+              def test_unknown_route_404():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/nope")).status == 404
+
+
+              def test_login_sets_session():
+                  app = App(Store())
+                  make_user(app)
+                  token = sign_in(app)
+                  assert app.handle(Request("GET", "/settings", session_token=token)).status == 200
+
+
+              def test_bad_login():
+                  app = App(Store())
+                  make_user(app)
+                  resp = app.handle(Request("POST", "/login", form={"email": "ana@example.com", "password": "nope"}))
+                  assert resp.status == 401
+
+
+              def test_settings_requires_sign_in():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/settings")).status == 401
+
+
+              def test_home_lists_teams():
+                  app = App(Store())
+                  user = make_user(app)
+                  teams.create_team(app.store, "Acme", owner_id=user.id)
+                  token = sign_in(app)
+                  assert "Acme" in app.handle(Request("GET", "/app", session_token=token)).body
+
+
+              def test_home_without_teams():
+                  app = App(Store())
+                  make_user(app)
+                  token = sign_in(app)
+                  assert "not in any team" in app.handle(Request("GET", "/app", session_token=token)).body
+      - author: marco
+        at: '2026-08-14T09:15:00Z'
+        message: Don't allow removing the team owner
+        files:
+          - path: tandem/teams.py
+            content: |
+              """Teams (workspaces) and their members."""
+
+              from __future__ import annotations
+
+              from dataclasses import dataclass
+
+              from tandem.store import Store
+
+              ROLES = ("owner", "admin", "member")
+
+
+              class TeamError(Exception):
+                  pass
+
+
+              @dataclass
+              class Team:
+                  name: str
+                  owner_id: int
+                  id: int = 0
+
+
+              @dataclass
+              class Membership:
+                  team_id: int
+                  user_id: int
+                  role: str
+                  id: int = 0
+
+
+              def create_team(store: Store, name: str, owner_id: int) -> Team:
+                  team = Team(name=name, owner_id=owner_id)
+                  store.insert("teams", team)
+                  store.insert("memberships", Membership(team_id=team.id, user_id=owner_id, role="owner"))
+                  return team
+
+
+              def add_member(store: Store, team_id: int, user_id: int, role: str = "member") -> Membership:
+                  if role not in ROLES or role == "owner":
+                      raise TeamError(f"cannot add a member with role {role!r}")
+                  existing = store.find("memberships", team_id=team_id, user_id=user_id)
+                  if existing:
+                      return existing[0]
+                  membership = Membership(team_id=team_id, user_id=user_id, role=role)
+                  store.insert("memberships", membership)
+                  return membership
+
+
+              def remove_member(store: Store, team_id: int, user_id: int) -> None:
+                  team = store.get("teams", team_id)
+                  if team is not None and team.owner_id == user_id:
+                      raise TeamError("the team owner can't be removed")
+                  for m in store.find("memberships", team_id=team_id, user_id=user_id):
+                      store.delete("memberships", m.id)
+
+
+              def members(store: Store, team_id: int) -> list[Membership]:
+                  return store.find("memberships", team_id=team_id)
+
+
+              def teams_for(store: Store, user_id: int) -> list[Team]:
+                  return [store.get("teams", m.team_id) for m in store.find("memberships", user_id=user_id)]
+          - path: tests/test_teams.py
+            content: |
+              import pytest
+
+              from tandem import teams
+              from tandem.store import Store
+
+
+              def test_owner_is_a_member():
+                  s = Store()
+                  team = teams.create_team(s, "Acme", owner_id=1)
+                  assert [(m.user_id, m.role) for m in teams.members(s, team.id)] == [(1, "owner")]
+
+
+              def test_add_member_is_idempotent():
+                  s = Store()
+                  team = teams.create_team(s, "Acme", owner_id=1)
+                  teams.add_member(s, team.id, 2)
+                  teams.add_member(s, team.id, 2)
+                  assert len(teams.members(s, team.id)) == 2
+
+
+              def test_cannot_add_second_owner():
+                  s = Store()
+                  team = teams.create_team(s, "Acme", owner_id=1)
+                  with pytest.raises(teams.TeamError):
+                      teams.add_member(s, team.id, 2, role="owner")
+
+
+              def test_teams_for_user():
+                  s = Store()
+                  a = teams.create_team(s, "Acme", owner_id=1)
+                  teams.create_team(s, "Other", owner_id=3)
+                  teams.add_member(s, a.id, 2)
+                  assert [t.name for t in teams.teams_for(s, 2)] == ["Acme"]
+
+
+              def test_remove_member():
+                  s = Store()
+                  team = teams.create_team(s, "Acme", owner_id=1)
+                  teams.add_member(s, team.id, 2)
+                  teams.remove_member(s, team.id, 2)
+                  assert [m.user_id for m in teams.members(s, team.id)] == [1]
+
+
+              def test_cannot_remove_owner():
+                  s = Store()
+                  team = teams.create_team(s, "Acme", owner_id=1)
+                  with pytest.raises(teams.TeamError):
+                      teams.remove_member(s, team.id, 1)
+    pr:
+      author: marco
+      at: '2026-08-13T11:00:00Z'
+      title: Teams and memberships
+      body: |
+        Teams with three roles (owner, admin, member). The creator becomes the owner.
+        `/app` now lists the teams you're in.
+      reviews:
+        - author: priya
+          at: '2026-08-13T16:20:00Z'
+          state: REQUEST_CHANGES
+          body: remove_member lets you remove the owner, which leaves a team nobody can administer. Can we block that?
+        - author: priya
+          at: '2026-08-14T11:00:00Z'
+          state: APPROVE
+          body: Thanks!
+      comments:
+        - author: marco
+          at: '2026-08-14T09:20:00Z'
+          body: Good catch, fixed in the latest commit.
+      merged_by: marco
+      merged_at: '2026-08-14T11:05:00Z'
+
+  # ------------------------------------------------------------------ invites
+  - id: invites
+    repo: web
+    summary: Owners and admins invite teammates by email; the emailed link adds them to the team.
+    issue:
+      author: neha
+      at: '2026-08-18T15:00:00Z'
+      title: Invite teammates by email
+      body: |
+        As a team owner, I want to invite teammates by email, so I don't have to ask Sam to add
+        everyone by hand.
+
+        - Enter an email in team settings
+        - They get a link
+        - They click it, sign in or sign up, and land in the team
+
+        Success: most new teams have 3+ members within their first week.
+      labels: [feature]
+      assignees: [priya]
+    branch: priya/email-invites
+    commits:
+      - author: priya
+        at: '2026-08-20T10:00:00Z'
+        message: Add email invites
+        files:
+          - path: tandem/mailer.py
+            content: |
+              """Outgoing email. In development, messages collect in OUTBOX."""
+
+              from __future__ import annotations
+
+              from dataclasses import dataclass
+
+              BASE_URL = "https://app.tandem.dev"
+
+
+              @dataclass
+              class Email:
+                  to: str
+                  subject: str
+                  body: str
+
+
+              OUTBOX: list[Email] = []
+
+
+              def send(to: str, subject: str, body: str) -> None:
+                  OUTBOX.append(Email(to, subject, body))
+          - path: tandem/invites.py
+            content: |
+              """Email invites: an owner or admin invites an address; the link adds them to the team."""
+
+              from __future__ import annotations
+
+              import secrets
+              from dataclasses import dataclass
+              from datetime import datetime, timedelta
+
+              from tandem import clock, mailer, teams
+              from tandem.store import Store
+
+              INVITE_TTL = timedelta(days=7)
+
+
+              class InviteError(Exception):
+                  pass
+
+
+              @dataclass
+              class Invite:
+                  team_id: int
+                  email: str
+                  code: str
+                  invited_by: int
+                  expires_at: datetime
+                  accepted_by: int | None = None
+                  id: int = 0
+
+
+              def invite_path(code: str) -> str:
+                  return f"/join?invite={code}"
+
+
+              def create_invite(store: Store, team_id: int, email: str, invited_by: int) -> Invite:
+                  roles = {m.user_id: m.role for m in teams.members(store, team_id)}
+                  if roles.get(invited_by) not in ("owner", "admin"):
+                      raise InviteError("only owners and admins can invite")
+                  invite = Invite(
+                      team_id=team_id,
+                      email=email.strip().lower(),
+                      code=secrets.token_urlsafe(16),
+                      invited_by=invited_by,
+                      expires_at=clock.now() + INVITE_TTL,
+                  )
+                  store.insert("invites", invite)
+                  team = store.get("teams", team_id)
+                  mailer.send(
+                      invite.email,
+                      f"Join {team.name} on Tandem",
+                      f"You've been invited to {team.name}.\n\n{mailer.BASE_URL}{invite_path(invite.code)}\n",
+                  )
+                  return invite
+
+
+              def find(store: Store, code: str) -> Invite | None:
+                  found = store.find("invites", code=code)
+                  return found[0] if found else None
+
+
+              def accept(store: Store, code: str, user_id: int) -> teams.Membership:
+                  invite = find(store, code)
+                  if invite is None:
+                      raise InviteError("invite not found")
+                  if invite.expires_at <= clock.now():
+                      raise InviteError("invite expired")
+                  if invite.accepted_by not in (None, user_id):
+                      raise InviteError("invite already used")
+                  invite.accepted_by = user_id
+                  return teams.add_member(store, invite.team_id, user_id)
+          - path: tests/test_invites.py
+            content: |
+              from datetime import timedelta
+
+              import pytest
+
+              from tandem import clock, invites, mailer, teams
+              from tandem.store import Store
+
+
+              @pytest.fixture(autouse=True)
+              def _reset():
+                  mailer.OUTBOX.clear()
+                  yield
+                  clock.unfreeze()
+
+
+              def make_team():
+                  s = Store()
+                  return s, teams.create_team(s, "Acme", owner_id=1)
+
+
+              def test_invite_emails_a_link():
+                  s, team = make_team()
+                  invite = invites.create_invite(s, team.id, " Bob@Example.com", invited_by=1)
+                  assert invite.email == "bob@example.com"
+                  [email] = mailer.OUTBOX
+                  assert email.to == "bob@example.com"
+                  assert f"/join?invite={invite.code}" in email.body
+
+
+              def test_accept_adds_member():
+                  s, team = make_team()
+                  invite = invites.create_invite(s, team.id, "bob@example.com", invited_by=1)
+                  invites.accept(s, invite.code, user_id=2)
+                  assert {m.user_id for m in teams.members(s, team.id)} == {1, 2}
+
+
+              def test_members_cannot_invite():
+                  s, team = make_team()
+                  teams.add_member(s, team.id, 2)
+                  with pytest.raises(invites.InviteError):
+                      invites.create_invite(s, team.id, "c@example.com", invited_by=2)
+
+
+              def test_expired_invite():
+                  s, team = make_team()
+                  invite = invites.create_invite(s, team.id, "bob@example.com", invited_by=1)
+                  clock.freeze(clock.now() + timedelta(days=8))
+                  with pytest.raises(invites.InviteError):
+                      invites.accept(s, invite.code, user_id=2)
+      - author: priya
+        at: '2026-08-21T12:30:00Z'
+        message: Add /join to accept invites
+        files:
+          - path: tandem/web.py
+            content: |
+              """Request handling for the web app.
+
+              Framework-free on purpose while the product is small: routes are plain
+              methods on App that take a Request and return a Response.
+              """
+
+              from __future__ import annotations
+
+              from dataclasses import dataclass, field
+
+              from tandem import accounts, invites, sessions, teams
+              from tandem.accounts import User
+              from tandem.store import Store
+
+
+              @dataclass
+              class Request:
+                  method: str
+                  path: str
+                  query: dict[str, str] = field(default_factory=dict)
+                  form: dict[str, str] = field(default_factory=dict)
+                  session_token: str | None = None
+
+
+              @dataclass
+              class Response:
+                  status: int
+                  body: str = ""
+                  location: str | None = None
+                  set_session: str | None = None
+
+
+              def redirect(location: str, **kwargs) -> Response:
+                  return Response(302, location=location, **kwargs)
+
+
+              class App:
+                  def __init__(self, store: Store):
+                      self.store = store
+                      self.routes = {
+                          ("GET", "/"): self.index,
+                          ("GET", "/login"): self.login_form,
+                          ("POST", "/login"): self.login,
+                          ("POST", "/logout"): self.logout,
+                          ("GET", "/settings"): self.settings,
+                          ("GET", "/app"): self.home,
+                          ("GET", "/join"): self.join,
+                      }
+
+                  def handle(self, req: Request) -> Response:
+                      route = self.routes.get((req.method, req.path))
+                      if route is None:
+                          return Response(404, "Not found")
+                      return route(req)
+
+                  def current_user(self, req: Request) -> User | None:
+                      session = sessions.lookup(self.store, req.session_token)
+                      return self.store.get("users", session.user_id) if session else None
+
+                  def index(self, req: Request) -> Response:
+                      return Response(200, "Tandem: shared workspaces for small teams")
+
+                  def login_form(self, req: Request) -> Response:
+                      return Response(200, "<form method='post' action='/login'>email, password</form>")
+
+                  def login(self, req: Request) -> Response:
+                      try:
+                          user = accounts.authenticate(
+                              self.store, req.form.get("email", ""), req.form.get("password", "")
+                          )
+                      except accounts.AuthError:
+                          return Response(401, "Invalid email or password")
+                      session = sessions.start(self.store, user.id)
+                      return redirect("/app", set_session=session.token)
+
+                  def logout(self, req: Request) -> Response:
+                      if req.session_token:
+                          sessions.end(self.store, req.session_token)
+                      return redirect("/")
+
+                  def settings(self, req: Request) -> Response:
+                      user = self.current_user(req)
+                      if user is None:
+                          return Response(401, "Please sign in")
+                      return Response(200, f"Settings for {user.email}")
+
+                  def home(self, req: Request) -> Response:
+                      user = self.current_user(req)
+                      if user is None:
+                          return Response(401, "Please sign in")
+                      mine = teams.teams_for(self.store, user.id)
+                      if not mine:
+                          return Response(200, "You're not in any team yet. Create one to get started.")
+                      return Response(200, "Your teams: " + ", ".join(t.name for t in mine))
+
+                  def join(self, req: Request) -> Response:
+                      user = self.current_user(req)
+                      if user is None:
+                          return Response(401, "Sign in to accept this invite")
+                      code = req.query.get("invite")
+                      if not code:
+                          return redirect("/app")
+                      try:
+                          invites.accept(self.store, code, user.id)
+                      except invites.InviteError as e:
+                          return Response(400, str(e))
+                      return redirect("/app")
+          - path: tests/test_web.py
+            content: |
+              from tandem import accounts, invites, teams
+              from tandem.store import Store
+              from tandem.web import App, Request
+
+
+              def make_user(app, email="ana@example.com", password="correct horse"):
+                  return accounts.signup(app.store, email, "Ana", password)
+
+
+              def sign_in(app, email="ana@example.com", password="correct horse"):
+                  resp = app.handle(Request("POST", "/login", form={"email": email, "password": password}))
+                  assert resp.status == 302
+                  return resp.set_session
+
+
+              def test_index():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/")).status == 200
+
+
+              def test_unknown_route_404():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/nope")).status == 404
+
+
+              def test_login_sets_session():
+                  app = App(Store())
+                  make_user(app)
+                  token = sign_in(app)
+                  assert app.handle(Request("GET", "/settings", session_token=token)).status == 200
+
+
+              def test_bad_login():
+                  app = App(Store())
+                  make_user(app)
+                  resp = app.handle(Request("POST", "/login", form={"email": "ana@example.com", "password": "nope"}))
+                  assert resp.status == 401
+
+
+              def test_settings_requires_sign_in():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/settings")).status == 401
+
+
+              def test_home_lists_teams():
+                  app = App(Store())
+                  user = make_user(app)
+                  teams.create_team(app.store, "Acme", owner_id=user.id)
+                  token = sign_in(app)
+                  assert "Acme" in app.handle(Request("GET", "/app", session_token=token)).body
+
+
+              def test_home_without_teams():
+                  app = App(Store())
+                  make_user(app)
+                  token = sign_in(app)
+                  assert "not in any team" in app.handle(Request("GET", "/app", session_token=token)).body
+
+
+              def test_join_accepts_invite():
+                  app = App(Store())
+                  owner = make_user(app, "sam@example.com")
+                  team = teams.create_team(app.store, "Acme", owner_id=owner.id)
+                  invite = invites.create_invite(app.store, team.id, "bob@example.com", invited_by=owner.id)
+                  make_user(app, "bob@example.com")
+                  token = sign_in(app, "bob@example.com")
+                  resp = app.handle(Request("GET", "/join", query={"invite": invite.code}, session_token=token))
+                  assert resp.status == 302
+                  assert resp.location == "/app"
+                  assert "Acme" in app.handle(Request("GET", "/app", session_token=token)).body
+    pr:
+      author: priya
+      at: '2026-08-21T13:00:00Z'
+      title: Email invites for teams
+      body: |
+        Owners and admins can invite people by email. The email links to
+        `/join?invite=<code>`, which adds the signed-in user to the team.
+
+        - Invites expire after 7 days
+        - An invite can be used once
+        - Members can't invite (owners and admins only)
+
+        Signed-out users get a 401 on /join for now; the sign-in redirect is tracked separately.
+      reviews:
+        - author: marco
+          at: '2026-08-21T17:10:00Z'
+          state: COMMENT
+          body: Is 7 days enough for invite expiry? People ignore emails for a while.
+        - author: marco
+          at: '2026-08-22T09:30:00Z'
+          state: APPROVE
+          body: ''
+      comments:
+        - author: priya
+          at: '2026-08-22T09:05:00Z'
+          body: It matches what Slack does. Easy to bump later if we see expired invites.
+      merged_by: priya
+      merged_at: '2026-08-22T09:45:00Z'
+
+  # ------------------------------------------------------------------ login redirects (planted bug)
+  - id: login-redirects
+    repo: web
+    summary: Signed-out users are redirected to /login and back instead of getting a 401.
+    issue:
+      author: sam
+      at: '2026-09-01T08:50:00Z'
+      title: Signed-out users should go to sign-in and come back
+      body: Hitting an app page while signed out shows a bare 401. Redirect to /login and back to the page afterwards.
+      labels: [bug]
+      assignees: [marco]
+    branch: marco/login-redirects
+    commits:
+      - author: marco
+        at: '2026-09-03T14:00:00Z'
+        message: Redirect signed-out users to /login with next
+        files:
+          - path: tandem/web.py
+            content: |
+              """Request handling for the web app.
+
+              Framework-free on purpose while the product is small: routes are plain
+              methods on App that take a Request and return a Response.
+              """
+
+              from __future__ import annotations
+
+              from dataclasses import dataclass, field
+              from urllib.parse import urlencode
+
+              from tandem import accounts, invites, sessions, teams
+              from tandem.accounts import User
+              from tandem.store import Store
+
+
+              @dataclass
+              class Request:
+                  method: str
+                  path: str
+                  query: dict[str, str] = field(default_factory=dict)
+                  form: dict[str, str] = field(default_factory=dict)
+                  session_token: str | None = None
+
+
+              @dataclass
+              class Response:
+                  status: int
+                  body: str = ""
+                  location: str | None = None
+                  set_session: str | None = None
+
+
+              def redirect(location: str, **kwargs) -> Response:
+                  return Response(302, location=location, **kwargs)
+
+
+              def safe_next(next_path: str | None) -> str:
+                  """Only same-site paths, so `next` can't be used as an open redirect."""
+                  if not next_path or not next_path.startswith("/") or next_path.startswith("//"):
+                      return "/app"
+                  return next_path
+
+
+              class App:
+                  def __init__(self, store: Store):
+                      self.store = store
+                      self.routes = {
+                          ("GET", "/"): self.index,
+                          ("GET", "/login"): self.login_form,
+                          ("POST", "/login"): self.login,
+                          ("POST", "/logout"): self.logout,
+                          ("GET", "/settings"): self.settings,
+                          ("GET", "/app"): self.home,
+                          ("GET", "/join"): self.join,
+                      }
+
+                  def handle(self, req: Request) -> Response:
+                      route = self.routes.get((req.method, req.path))
+                      if route is None:
+                          return Response(404, "Not found")
+                      return route(req)
+
+                  def current_user(self, req: Request) -> User | None:
+                      session = sessions.lookup(self.store, req.session_token)
+                      return self.store.get("users", session.user_id) if session else None
+
+                  def login_redirect(self, req: Request) -> Response:
+                      """Send a signed-out user to sign in, then back to the page they asked for."""
+                      return redirect("/login?" + urlencode({"next": req.path}))
+
+                  def index(self, req: Request) -> Response:
+                      return Response(200, "Tandem: shared workspaces for small teams")
+
+                  def login_form(self, req: Request) -> Response:
+                      action = "/login?" + urlencode({"next": safe_next(req.query.get("next"))})
+                      return Response(200, f"<form method='post' action='{action}'>email, password</form>")
+
+                  def login(self, req: Request) -> Response:
+                      try:
+                          user = accounts.authenticate(
+                              self.store, req.form.get("email", ""), req.form.get("password", "")
+                          )
+                      except accounts.AuthError:
+                          return Response(401, "Invalid email or password")
+                      session = sessions.start(self.store, user.id)
+                      return redirect(safe_next(req.query.get("next")), set_session=session.token)
+
+                  def logout(self, req: Request) -> Response:
+                      if req.session_token:
+                          sessions.end(self.store, req.session_token)
+                      return redirect("/")
+
+                  def settings(self, req: Request) -> Response:
+                      user = self.current_user(req)
+                      if user is None:
+                          return self.login_redirect(req)
+                      return Response(200, f"Settings for {user.email}")
+
+                  def home(self, req: Request) -> Response:
+                      user = self.current_user(req)
+                      if user is None:
+                          return self.login_redirect(req)
+                      mine = teams.teams_for(self.store, user.id)
+                      if not mine:
+                          return Response(200, "You're not in any team yet. Create one to get started.")
+                      return Response(200, "Your teams: " + ", ".join(t.name for t in mine))
+
+                  def join(self, req: Request) -> Response:
+                      user = self.current_user(req)
+                      if user is None:
+                          return self.login_redirect(req)
+                      code = req.query.get("invite")
+                      if not code:
+                          return redirect("/app")
+                      try:
+                          invites.accept(self.store, code, user.id)
+                      except invites.InviteError as e:
+                          return Response(400, str(e))
+                      return redirect("/app")
+      - author: marco
+        at: '2026-09-04T10:20:00Z'
+        message: Tests for sign-in redirects
+        files:
+          - path: tests/test_web.py
+            content: |
+              from urllib.parse import parse_qs, urlsplit
+
+              from tandem import accounts, invites, teams
+              from tandem.store import Store
+              from tandem.web import App, Request
+
+
+              def make_user(app, email="ana@example.com", password="correct horse"):
+                  return accounts.signup(app.store, email, "Ana", password)
+
+
+              def sign_in(app, email="ana@example.com", password="correct horse"):
+                  resp = app.handle(Request("POST", "/login", form={"email": email, "password": password}))
+                  assert resp.status == 302
+                  return resp.set_session
+
+
+              def follow_login(app, resp, email="ana@example.com", password="correct horse"):
+                  """Finish signing in from a login redirect and return the post-login response."""
+                  url = urlsplit(resp.location)
+                  query = {k: v[0] for k, v in parse_qs(url.query).items()}
+                  return app.handle(Request("POST", url.path, query=query, form={"email": email, "password": password}))
+
+
+              def test_index():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/")).status == 200
+
+
+              def test_unknown_route_404():
+                  app = App(Store())
+                  assert app.handle(Request("GET", "/nope")).status == 404
+
+
+              def test_login_sets_session():
+                  app = App(Store())
+                  make_user(app)
+                  token = sign_in(app)
+                  assert app.handle(Request("GET", "/settings", session_token=token)).status == 200
+
+
+              def test_bad_login():
+                  app = App(Store())
+                  make_user(app)
+                  resp = app.handle(Request("POST", "/login", form={"email": "ana@example.com", "password": "nope"}))
+                  assert resp.status == 401
+
+
+              def test_settings_redirects_to_sign_in_and_back():
+                  app = App(Store())
+                  make_user(app)
+                  resp = app.handle(Request("GET", "/settings"))
+                  assert resp.status == 302
+                  assert resp.location == "/login?next=%2Fsettings"
+                  assert follow_login(app, resp).location == "/settings"
+
+
+              def test_next_cannot_leave_the_site():
+                  app = App(Store())
+                  make_user(app)
+                  resp = app.handle(Request(
+                      "POST", "/login", query={"next": "//evil.example"},
+                      form={"email": "ana@example.com", "password": "correct horse"},
+                  ))
+                  assert resp.location == "/app"
+
+
+              def test_home_lists_teams():
+                  app = App(Store())
+                  user = make_user(app)
+                  teams.create_team(app.store, "Acme", owner_id=user.id)
+                  token = sign_in(app)
+                  assert "Acme" in app.handle(Request("GET", "/app", session_token=token)).body
+
+
+              def test_home_without_teams():
+                  app = App(Store())
+                  make_user(app)
+                  token = sign_in(app)
+                  assert "not in any team" in app.handle(Request("GET", "/app", session_token=token)).body
+
+
+              def test_join_accepts_invite():
+                  app = App(Store())
+                  owner = make_user(app, "sam@example.com")
+                  team = teams.create_team(app.store, "Acme", owner_id=owner.id)
+                  invite = invites.create_invite(app.store, team.id, "bob@example.com", invited_by=owner.id)
+                  make_user(app, "bob@example.com")
+                  token = sign_in(app, "bob@example.com")
+                  resp = app.handle(Request("GET", "/join", query={"invite": invite.code}, session_token=token))
+                  assert resp.status == 302
+                  assert resp.location == "/app"
+                  assert "Acme" in app.handle(Request("GET", "/app", session_token=token)).body
+    pr:
+      author: marco
+      at: '2026-09-04T10:45:00Z'
+      title: Redirect to sign-in and back instead of 401
+      body: |
+        Signed-out requests to app pages now redirect to `/login?next=<path>`, and sign-in
+        sends you back to `next`. `next` must be a same-site path, so it can't be used as an
+        open redirect.
+      reviews:
+        - author: priya
+          at: '2026-09-04T15:30:00Z'
+          state: APPROVE
+          body: Much nicer than the 401 page. Checked that `next` can't be used as an open redirect 👍
+      merged_by: marco
+      merged_at: '2026-09-04T15:40:00Z'

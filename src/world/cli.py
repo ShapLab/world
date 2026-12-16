@@ -1,0 +1,95 @@
+"""world CLI.
+
+    world build scenarios/tandem/history.yaml worlds/tandem
+    world fork worlds/tandem runs/r1
+    world serve runs/r1 --port 8787
+    world diff worlds/tandem runs/r1
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import typer
+
+from world.config import default_ci_mode, load_dotenv
+
+load_dotenv()
+app = typer.Typer(no_args_is_help=True, add_completion=False)
+CI_HELP = "daytona | local | off (default: daytona if DAYTONA_API_KEY is set, else local)"
+
+
+@app.command()
+def build(plan: Path, out: Path, ci: str = typer.Option(None, help=CI_HELP)):
+    """Build a world from a history plan."""
+    from world.generator.build import build as do_build
+    from world.generator.plan import HistoryPlan
+
+    world = do_build(HistoryPlan.load(plan), out, ci_mode=ci or default_ci_mode())
+    runs = world.query("SELECT conclusion, count(*) AS n FROM gh_check_runs GROUP BY conclusion")
+    typer.echo(f"\nbuilt {out} at {world.now_iso()}; CI: " +
+               ", ".join(f"{r['n']} {r['conclusion']}" for r in runs))
+
+
+@app.command()
+def generate(description_file: Path, out: Path, milestones: int = 6, model: str = "claude-opus-5-5"):
+    """Write a history plan with Claude from a plain-text company description."""
+    from world.generator.llm import claude_ask
+    from world.generator.llm import generate as do_generate
+
+    plan = do_generate(description_file.read_text(), milestones, ask=claude_ask(model=model))
+    plan.dump(out)
+    typer.echo(f"wrote {out}; review it, then: world build {out} <world-dir>")
+
+
+@app.command()
+def fork(src: Path, dst: Path):
+    """Copy a world for a run."""
+    from world.core.world import World
+
+    World(src).fork(dst)
+    typer.echo(f"forked {src} -> {dst}")
+
+
+@app.command()
+def serve(world_dir: Path, host: str = "127.0.0.1", port: int = 8787,
+          ci: str = typer.Option(None, help=CI_HELP)):
+    """Serve a world over HTTP (Composio-compatible tools + git)."""
+    import os
+
+    import uvicorn
+
+    from world.api.server import create_app
+    from world.core.world import World
+
+    os.environ.setdefault("WORLD_BASE_URL", f"http://{host}:{port}")
+    uvicorn.run(create_app(World(world_dir), ci_mode=ci or default_ci_mode()), host=host, port=port, log_level="warning")
+
+
+@app.command()
+def diff(base: Path, run: Path, as_json: bool = typer.Option(False, "--json")):
+    """Show what changed in a run compared with its base world."""
+    from world.core.diff import diff as do_diff
+    from world.core.diff import summarize
+    from world.core.world import World
+
+    d = do_diff(World(base), World(run))
+    typer.echo(json.dumps(d, indent=2, default=str) if as_json else summarize(d))
+
+
+@app.command()
+def log(world_dir: Path, repo: str = "", limit: int = 20):
+    """git log of a world repo (owner/name; defaults to the first repo)."""
+    from world.apps.github.service import GitHub
+    from world.core.world import World
+
+    gh = GitHub(World(world_dir))
+    r = gh.repo_row(*repo.split("/")) if repo else gh.repos()[0]
+    for c in gh.git(r).log(r["default_branch"], limit=limit):
+        typer.echo(f"{c['sha'][:8]} {c['author']['date'][:16]} {c['author']['name']:<16} "
+                   f"{c['message'].splitlines()[0]}")
+
+
+if __name__ == "__main__":
+    app()
