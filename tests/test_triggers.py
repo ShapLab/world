@@ -34,3 +34,25 @@ def test_events_are_delivered_once_in_composio_envelope(tandem):
     assert env["metadata"]["world_scope"] == {"owner": "tandem", "repo": "web", "issue_number": 8}
     assert env["data"]["createdBy"] == "neha" and env["data"]["number"] == 8
     assert env["timestamp"] == "2026-10-12T07:00:00Z"
+
+
+def test_delivery_poll_does_not_end_an_open_transaction(tandem):
+    """A poll during a push used to COMMIT the push's transaction out from under it (HTTP 500)."""
+    import threading
+
+    from world.triggers.delivery import deliver_pending
+
+    with tandem.tx() as c:
+        t = threading.Thread(target=deliver_pending, args=(tandem,))
+        t.start()
+        t.join(0.3)
+        c.execute("UPDATE clock SET now = now")
+        assert tandem._conn.in_transaction
+    t.join(5)
+
+
+def test_subscribe_over_http(server, tandem):
+    base, _ = server
+    r = httpx.post(base + "/world/webhooks", json={"url": "http://agent.local/hook"})
+    assert r.status_code == 200, r.text
+    assert [s["url"] for s in tandem.query("SELECT url FROM webhook_subscriptions")] == ["http://agent.local/hook"]

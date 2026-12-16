@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     successful INTEGER NOT NULL,
     error TEXT
 );
+CREATE TABLE IF NOT EXISTS webhook_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL DEFAULT 'default'
+);
 """
 
 
