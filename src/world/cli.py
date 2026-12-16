@@ -5,6 +5,8 @@
     world serve runs/r1 --port 8787
     world diff worlds/tandem runs/r1
     world publish runs/r1 --name tandem --watch
+    world mcp                                   authoring tools for your coding agent
+    world author status drafts/acme             (and new, task, submit, check, build)
 """
 
 from __future__ import annotations
@@ -96,6 +98,81 @@ def serve(world_dir: Path, host: str = "127.0.0.1", port: int = 8787,
     os.environ.setdefault("WORLD_BASE_URL", f"http://{host}:{port}")
     typer.echo(f"world {world_dir} on http://{host}:{port}  (inspector: http://{host}:{port}/ui)")
     uvicorn.run(create_app(World(world_dir), ci_mode=ci or default_ci_mode()), host=host, port=port, log_level="warning")
+
+
+@app.command()
+def mcp():
+    """Serve the world-authoring tools over MCP (stdio) for a coding agent."""
+    from world.author.mcp import main
+
+    main()
+
+
+author = typer.Typer(no_args_is_help=True, help="Author a world draft task by task (what `world mcp` offers).")
+app.add_typer(author, name="author")
+
+
+def _out(data) -> None:
+    import yaml
+
+    typer.echo(yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=110))
+
+
+@author.command("new")
+def author_new(draft_dir: Path, config: Path = typer.Option(..., help="world.yaml to start from")):
+    """Start a draft from a world.yaml."""
+    from world.author.draft import Draft
+
+    _out(Draft.create(draft_dir, config.read_text()).status())
+
+
+@author.command("status")
+def author_status(draft_dir: Path):
+    """Tasks done, open and blocked."""
+    from world.author.draft import Draft
+
+    _out(Draft(draft_dir).status())
+
+
+@author.command("task")
+def author_task(draft_dir: Path, task_id: str):
+    """A task's instructions and context."""
+    from world.author.draft import Draft
+
+    _out(Draft(draft_dir).get_task(task_id))
+
+
+@author.command("submit")
+def author_submit(draft_dir: Path, task_id: str, answer: Path = typer.Argument(..., help="YAML file, or - for stdin")):
+    """Check and save a task's answer."""
+    import sys
+
+    from world.author.draft import Draft, Invalid
+
+    text = sys.stdin.read() if str(answer) == "-" else answer.read_text()
+    try:
+        _out(Draft(draft_dir).submit(task_id, text))
+    except Invalid as e:
+        _out({"ok": False, "errors": e.errors})
+        raise typer.Exit(1)
+
+
+@author.command("check")
+def author_check(draft_dir: Path):
+    """Re-check the whole draft."""
+    from world.author.draft import Draft
+
+    _out(Draft(draft_dir).check())
+
+
+@author.command("build")
+def author_build(draft_dir: Path, out: Path, ci: str = typer.Option("local", help="local or off")):
+    """Build a finished draft into a world."""
+    from world.author.assemble import build
+    from world.author.draft import Draft
+
+    w = build(Draft(draft_dir), out, ci_mode=ci, log=lambda m: None)
+    typer.echo(f"built {w.root} at {w.now_iso()}")
 
 
 @app.command(name="publish")
