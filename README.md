@@ -83,7 +83,7 @@ API, 3 months of history, repos api and web, a bug planted in the API that custo
    channels and messages per week, the history's dates and noise, scenarios (`bug` or `decoy`), and
    the agent's channels. You review it before anything else is written.
 2. **Tasks.** The draft is split into tasks small enough for one turn:
-   - the skeleton: everyone's persona, the channels, what the team works on each month;
+   - the skeleton: everyone's persona, the channels, the customers, what the team works on each month;
    - each scenario's hidden truth, cause and signals;
    - each repo's week-by-week work plan;
    - each planned item's real code, issue, PR and reviews;
@@ -98,8 +98,11 @@ API, 3 months of history, repos api and web, a bug planted in the API that custo
    `{{pr:<repo>/<work-id>}}` links become real PR numbers, and each scenario's hidden truth is saved
    in `truth/`.
 
-Slack weeks are independent of each other and of the code, so an agent with subagents can write
-them in parallel. Code in one repo goes in order, because each item builds on the last.
+Code in one repo goes in order, because each item builds on the last. A Slack week opens once
+the code up to that week exists, and its context outlines each repo as it stands that week, so
+people only talk about code that's really there (code named in `backticks` must exist). Channel
+weeks are independent, so an agent with subagents can write them in parallel. Customers are
+defined once in the skeleton and shared by every task.
 
 The same steps are available without MCP: `world author new|status|task|submit|check|build`.
 Incidents, which unfold live during a run, aren't supported yet.

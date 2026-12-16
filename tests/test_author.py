@@ -31,6 +31,7 @@ SKELETON = {
                [("sam", "CEO"), ("ana", "engineer, owns calc.py"), ("lee", "support")]],
     "repos": [{"name": "app", "description": "the calculator", "stack": "python", "test_command": PY}],
     "channels": [{"name": "general", "messages_per_week": 4}],
+    "customers": [{"name": "Ledgerly", "plan": "pro", "ids": ["acct_42"]}],
     "arcs": [{"month": "2026-03", "themes": ["ship add and subtract"]}],
     "agent_channels": ["general"],
 }
@@ -83,7 +84,7 @@ def msgs(*rows):
 SLACK = {
     "2026-W10": msgs(("sam", "2026-03-02T09:30:00Z", "morning all"),
                      ("ana", "2026-03-03T11:45:00Z", "subtract is up: {{pr:app/w002}}"),
-                     ("lee", "2026-03-04T10:00:00Z", "@ana nice"),
+                     ("lee", "2026-03-04T10:00:00Z", "@ana nice, `sub()` works for Ledgerly"),
                      ("sam", "2026-03-05T16:00:00Z", "lunch friday?")),
     "2026-W11": msgs(("ana", "2026-03-09T12:30:00Z", "merged a small tidy-up {{pr-url:app/w003}}"),
                      ("sam", "2026-03-12T09:15:00Z", "demo went well")),
@@ -121,6 +122,9 @@ def test_a_coding_agent_authors_and_builds_a_world(tmp_path):
     assert any("scenario neg" in e for e in r["errors"])
     assert call(srv, "submit_task", draft_dir=d, task_id="work:app", answer_yaml=yaml.safe_dump(WORK))["ok"]
 
+    # Slack waits for the code up to its week.
+    assert call(srv, "get_task", draft_dir=d, task_id="slack:general:2026-W10")["status"] == "blocked"
+
     # Code goes in order; each answer is applied and the repo's tests run.
     opened = {t["id"] for t in call(srv, "next_tasks", draft_dir=d, kind="code")["open"]}
     assert opened == {"code:app:w001"}
@@ -139,6 +143,14 @@ def test_a_coding_agent_authors_and_builds_a_world(tmp_path):
     assert not r["ok"] and "hidden test passes" in r["errors"][0]
     assert call(srv, "submit_task", draft_dir=d, task_id="code:app:w003", answer_yaml=yaml.safe_dump(CODE["w003"]))["ok"]
 
+    w10 = call(srv, "get_task", draft_dir=d, task_id="slack:general:2026-W10")["context"]
+    assert "def sub(a, b)" in w10["codebase_at_week_end"]["app"]
+    assert w10["customers"][0]["name"] == "Ledgerly"
+    assert w10["work_this_week"][1]["files_changed"] == ["calc.py"]
+    invented = {"channel": "general", "week": "2026-W10", "messages": [
+        *SLACK["2026-W10"][:3], {**SLACK["2026-W10"][3], "text": "who broke `multiply()` in `ops.py`?"}]}
+    r = call(srv, "submit_task", draft_dir=d, task_id="slack:general:2026-W10", answer_yaml=yaml.safe_dump(invented))
+    assert any("multiply, ops.py" in e for e in r["errors"]), r
     st = call(srv, "get_task", draft_dir=d, task_id="slack:general:2026-W11")
     assert st["context"]["target_messages"] == 3
     assert st["context"]["scenario_signals_already_here"][0]["author"] == "lee"
