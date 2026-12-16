@@ -15,14 +15,6 @@ import httpx
 
 from world.core.world import World
 
-SUBSCRIPTIONS_SCHEMA = """
-CREATE TABLE IF NOT EXISTS webhook_subscriptions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    url TEXT NOT NULL UNIQUE,
-    user_id TEXT NOT NULL DEFAULT 'default'
-);
-"""
-
 
 def envelope(event: dict, user_id: str) -> dict:
     return {
@@ -44,13 +36,11 @@ def envelope(event: dict, user_id: str) -> dict:
 
 
 def subscribe(world: World, url: str, user_id: str = "default") -> None:
-    world._conn.executescript(SUBSCRIPTIONS_SCHEMA)
     with world.tx() as c:
         c.execute("INSERT OR IGNORE INTO webhook_subscriptions (url, user_id) VALUES (?,?)", (url, user_id))
 
 
 def deliver_pending(world: World, client: httpx.Client | None = None) -> int:
-    world._conn.executescript(SUBSCRIPTIONS_SCHEMA)
     subs = world.query("SELECT * FROM webhook_subscriptions")
     if not subs:
         return 0

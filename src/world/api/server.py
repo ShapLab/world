@@ -33,6 +33,11 @@ class ExecuteBody(BaseModel):
     text: str | None = None
 
 
+class Subscribe(BaseModel):
+    url: str
+    user_id: str = "default"
+
+
 def create_app(world: World, ci_mode: str = "local", deliver: bool = True) -> FastAPI:
     deliverer = Deliverer(world) if deliver else None
 
@@ -120,10 +125,6 @@ def create_app(world: World, ci_mode: str = "local", deliver: bool = True) -> Fa
     def tool_calls(since: int = 0):
         rows = world.query("SELECT * FROM tool_calls WHERE id > ? ORDER BY id", (since,))
         return {"tool_calls": [dict(r) for r in rows]}
-
-    class Subscribe(BaseModel):
-        url: str
-        user_id: str = "default"
 
     @app.post("/world/webhooks")
     def add_webhook(s: Subscribe):
