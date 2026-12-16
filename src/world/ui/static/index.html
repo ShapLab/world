@@ -19,14 +19,15 @@
     <a href="#/agent" data-route="agent">Agent</a>
   </nav>
   <div class="spacer"></div>
-  <label class="actas" title="Actions you take in this UI are performed as this person">
+  <span id="ro" class="pill" hidden></span>
+  <label class="actas rw" title="Actions you take in this UI are performed as this person">
     Act as <select id="actor"></select>
   </label>
   <div class="clock" title="World time">
     <span id="clock">…</span>
-    <button data-adv="900" title="Advance the world clock 15 minutes">+15m</button>
-    <button data-adv="3600">+1h</button>
-    <button data-adv="86400">+1d</button>
+    <button class="rw" data-adv="900" title="Advance the world clock 15 minutes">+15m</button>
+    <button class="rw" data-adv="3600">+1h</button>
+    <button class="rw" data-adv="86400">+1d</button>
   </div>
 </header>
 <main id="main"><p class="muted pad">Loading…</p></main>
