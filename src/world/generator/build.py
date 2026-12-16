@@ -12,6 +12,7 @@ happens after ``plan.now``.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -28,6 +29,9 @@ from world.generator.plan import HistoryPlan, Milestone
 
 class BuildError(RuntimeError):
     pass
+
+
+PLACEHOLDER = re.compile(r"\{\{(pr|issue|pr-url|issue-url):([\w.-]+/[\w.-]+)\}\}")
 
 
 @dataclass(order=True)
@@ -66,7 +70,7 @@ def build(plan: HistoryPlan, out: Path | str, *, ci_mode: str = "local",
         for m in plan.milestones:
             actions += b.actions_for(m, len(actions))
         if plan.slack:
-            actions += _slack_actions(plan, slack, len(actions))
+            actions += _slack_actions(plan, slack, len(actions), b.resolve)
         actions.sort()
         for a in actions:
             if a.at < world.now():
@@ -94,6 +98,23 @@ class _Builder:
         self.clones: dict[str, Path] = {}
         self.issue_numbers: dict[str, int] = {}
         self.pr_numbers: dict[str, int] = {}
+
+    def resolve(self, text: str) -> str:
+        """{{pr:<repo>/<work-id>}} and friends: links to other work, by milestone id (<repo>/<work-id>)."""
+        from world.apps.github.serialize import base_url
+
+        def sub(m: re.Match) -> str:
+            kind, mid = m.group(1), m.group(2)
+            numbers = self.pr_numbers if kind.startswith("pr") else self.issue_numbers
+            if mid not in numbers:
+                raise BuildError(f"{m.group(0)} is referenced before that {kind.split('-')[0]} exists")
+            n = numbers[mid]
+            if kind.endswith("-url"):
+                repo = mid.split("/")[0]
+                return f"{base_url()}/{self.plan.company.org}/{repo}/{'pull' if kind.startswith('pr') else 'issues'}/{n}"
+            return f"#{n}"
+
+        return PLACEHOLDER.sub(sub, text)
 
     # ---- git working copies ------------------------------------------------
 
@@ -127,7 +148,7 @@ class _Builder:
         if m.issue:
             iss = m.issue
             add(iss.at, f"issue: {iss.title}", lambda: self.issue_numbers.__setitem__(
-                m.id, self.gh.create_issue(repo, iss.author, iss.title, iss.body, iss.labels,
+                m.id, self.gh.create_issue(repo, iss.author, iss.title, self.resolve(iss.body), iss.labels,
                                            iss.assignees)["number"]))
 
         for i, c in enumerate(m.commits):
@@ -139,11 +160,11 @@ class _Builder:
             add(pr.at, f"PR: {pr.title}", lambda: self.open_pr(m, repo))
             for cm in pr.comments:
                 add(cm.at, f"comment by {cm.author}",
-                    lambda cm=cm: self.gh.create_comment(repo, self.pr_numbers[m.id], cm.author, cm.body))
+                    lambda cm=cm: self.gh.create_comment(repo, self.pr_numbers[m.id], cm.author, self.resolve(cm.body)))
             for rv in pr.reviews:
                 add(rv.at, f"review {rv.state} by {rv.author}",
                     lambda rv=rv: self.gh.create_review(repo, self.pr_numbers[m.id], rv.author,
-                                                        event=rv.state, body=rv.body))
+                                                        event=rv.state, body=self.resolve(rv.body)))
             if pr.merged_by:
                 add(pr.merged_at, f"merge by {pr.merged_by}", lambda: self.merge(m, repo))
         return out
@@ -184,7 +205,7 @@ class _Builder:
 
     def open_pr(self, m: Milestone, repo) -> None:
         pr = m.pr
-        body = pr.body
+        body = self.resolve(pr.body)
         if m.id in self.issue_numbers and f"#{self.issue_numbers[m.id]}" not in body:
             body = f"{body}\n\nCloses #{self.issue_numbers[m.id]}".strip()
         self.pr_numbers[m.id] = self.gh.open_pull(
@@ -196,7 +217,7 @@ class _Builder:
             self.gh.git(repo).delete_ref(f"refs/heads/{m.branch}")
 
 
-def _slack_actions(plan: HistoryPlan, slack: Slack, seq0: int) -> list[Action]:
+def _slack_actions(plan: HistoryPlan, slack: Slack, seq0: int, resolve=lambda t: t) -> list[Action]:
     posted: dict[str, tuple[str, str]] = {}  # plan id -> (channel id, ts)
     out: list[Action] = []
 
@@ -205,7 +226,7 @@ def _slack_actions(plan: HistoryPlan, slack: Slack, seq0: int) -> list[Action]:
         if channel.startswith("dm:"):
             channel = slack.open_dm(msg.author, [channel[3:]])["channel"]["id"]
         thread = posted[msg.thread][1] if msg.thread else None
-        res = slack.post_message(msg.author, channel, slack.link_mentions(msg.text), thread)
+        res = slack.post_message(msg.author, channel, slack.link_mentions(resolve(msg.text)), thread)
         if msg.id:
             posted[msg.id] = (res["channel"], res["ts"])
         for r in msg.reactions:

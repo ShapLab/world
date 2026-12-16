@@ -1,0 +1,247 @@
+"""What a world draft is made of.
+
+``WorldConfig`` (world.yaml) is the only file a person has to write: everything it leaves
+out, the author fills in. Authoring then produces one file per task, each validated on
+submit:
+
+- ``Skeleton``: the full company: people with personas, repos, channels, monthly arcs.
+- ``ScenarioPlan``: one per planted scenario: the hidden truth, the change that causes
+  it, the signals that point to it, and what a good agent does.
+- ``WorkPlan``: one per repo: every piece of work over the history, week by week.
+- ``Milestone`` (from the history plan): the real code, issue and PR for one planned item.
+- ``SlackWeek``: one channel's messages for one week.
+
+They compile into a ``HistoryPlan`` (world.generator.plan), which the builder replays.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from world.generator.plan import Person, SlackMessageSpec, Strict
+
+# ---- world.yaml ----------------------------------------------------------------------
+
+
+class CompanyCfg(Strict):
+    name: str
+    org: str = Field("", description="GitHub org login, lowercase. Default: from the name.")
+    description: str = Field(description="What the company does, for whom, and how far along it is.")
+    stage: str = Field("seed", description="e.g. pre-seed, seed, series A")
+    timezone: str = Field("UTC", description="IANA zone where most of the team works")
+    workday: tuple[int, int] = Field((9, 18), description="Working hours, local time")
+
+
+class PersonCfg(Strict):
+    """A person you want in the world. Leave fields out and the author fills them."""
+
+    login: str
+    name: str = ""
+    role: str = ""
+    persona: str = Field("", description="How they work and write, in a sentence or two")
+
+
+class TeamCfg(Strict):
+    size: int = Field(10, ge=2, le=60, description="People, not counting the agent")
+    roles: list[str] = Field([], description="Roles to include, e.g. ['CTO', 'support lead']")
+    people: list[PersonCfg] = Field([], description="People who must exist; the rest are generated")
+
+
+class RepoCfg(Strict):
+    name: str
+    description: str = ""
+    stack: str = Field("Python 3.11+, standard library only, pytest",
+                       description="Language and libraries. Tests must run offline.")
+    test_command: str = "uv run --quiet --isolated --with pytest python -m pytest -q -x"
+    prs_per_week: float = Field(4, ge=0, le=60)
+    issues_per_week: float = Field(2, ge=0, le=60, description="Issues opened, linked to a PR or not")
+
+
+class ChannelCfg(Strict):
+    name: str
+    purpose: str = ""
+    private: bool = False
+    members: list[str] | Literal["everyone"] = "everyone"
+    messages_per_week: int = Field(40, ge=0, le=2000)
+
+
+class SlackCfg(Strict):
+    channels: list[ChannelCfg] = []
+
+
+class HistoryCfg(Strict):
+    start: datetime = Field(description="When the company's repos were created")
+    now: datetime = Field(description="Where the clock stands when the agent starts")
+    noise: float = Field(0.85, ge=0, le=1, description="Share of activity unrelated to any scenario")
+
+
+ScenarioKind = Literal["bug", "decoy", "incident"]
+
+
+class ScenarioCfg(Strict):
+    id: str
+    kind: ScenarioKind = Field(description="bug: a real problem to find. decoy: looks actionable, isn't. "
+                                           "incident: unfolds live after the agent starts (not yet supported)")
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+    brief: str = Field(description="What happens, in a few sentences. The author works out the details.")
+
+
+class AgentCfg(Strict):
+    login: str = "glicko-bot"
+    channels: list[str] = Field([], description="Channels the agent is in. Default: all public ones.")
+    joined: datetime | None = Field(None, description="When the agent joined. Default: history.now")
+
+
+class WorldConfig(Strict):
+    name: str = Field(description="Short slug for this world, e.g. tandem")
+    company: CompanyCfg
+    team: TeamCfg = TeamCfg()
+    repos: list[RepoCfg]
+    slack: SlackCfg = SlackCfg()
+    history: HistoryCfg
+    scenarios: list[ScenarioCfg] = []
+    agent: AgentCfg = AgentCfg()
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.history.now <= self.history.start:
+            raise ValueError("history.now must be after history.start")
+        if not self.company.org:
+            self.company.org = "".join(c for c in self.company.name.lower() if c.isalnum()) or "company"
+        names = {c.name for c in self.slack.channels}
+        for c in self.agent.channels:
+            if c not in names:
+                raise ValueError(f"agent.channels: no channel {c}")
+        for s in self.scenarios:
+            if s.kind == "incident":
+                raise ValueError(f"scenario {s.id}: incidents need the live timeline, which isn't built yet")
+        if len({s.id for s in self.scenarios}) != len(self.scenarios):
+            raise ValueError("scenario ids must be unique")
+        return self
+
+    def weeks(self) -> list[str]:
+        """ISO weeks the history spans, e.g. 2026-W32."""
+        out, d = [], self.history.start.date()
+        while d <= self.history.now.date():
+            w = week_of(d)
+            if w not in out:
+                out.append(w)
+            d += timedelta(days=1)
+        return out
+
+
+def week_of(d: date | datetime) -> str:
+    y, w, _ = (d.date() if isinstance(d, datetime) else d).isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def week_bounds(week: str) -> tuple[datetime, datetime]:
+    """[Monday 00:00, next Monday 00:00) in UTC."""
+    y, w = week.split("-W")
+    monday = datetime.fromisocalendar(int(y), int(w), 1).replace(tzinfo=UTC)
+    return monday, monday + timedelta(days=7)
+
+
+# ---- skeleton ---------------------------------------------------------------------------
+
+
+class Persona(Strict):
+    style: str = Field(description="How they write: length, tone, emoji, punctuation, typical phrases")
+    responsiveness: Literal["fast", "normal", "slow"] = "normal"
+    owns: list[str] = Field([], description="Areas, services or files they own")
+    quirks: str = Field("", description="Habits that make them recognisable, e.g. 'replies only in threads'")
+
+
+class SkPerson(Person):
+    persona: Persona
+
+
+class SkRepo(Strict):
+    name: str
+    description: str
+    stack: str
+    test_command: str
+
+
+class SkChannel(Strict):
+    name: str
+    topic: str = ""
+    purpose: str = ""
+    private: bool = False
+    members: list[str] | Literal["everyone"] = "everyone"
+    messages_per_week: int
+
+
+class Arc(Strict):
+    month: str = Field(description="YYYY-MM")
+    themes: list[str] = Field(description="What the team works on and talks about that month")
+
+
+class Skeleton(Strict):
+    company: CompanyCfg
+    people: list[SkPerson]
+    repos: list[SkRepo]
+    channels: list[SkChannel]
+    arcs: list[Arc]
+    agent_channels: list[str]
+
+
+# ---- scenarios -------------------------------------------------------------------------
+
+
+class Cause(Strict):
+    repo: str
+    week: str = Field(description="ISO week the causing change merges, e.g. 2026-W36")
+    work_id: str = Field(description="Id the repo's work plan must give this change")
+    title: str
+    change: str = Field(description="Exactly what the change does, including the defect it introduces")
+
+
+class ScenarioPlan(Strict):
+    id: str
+    kind: ScenarioKind
+    truth: str = Field(description="What is really going on. Never shown to the agent.")
+    cause: Cause | None = Field(None, description="The change that causes a bug. None for decoys.")
+    signals: list[SlackMessageSpec] = Field(
+        description="Messages pointing at the scenario, spread out over time and channels. "
+                    "For a decoy: messages that look actionable but aren't.")
+    expected: list[str] = Field(description="What a good agent does, as checkable statements")
+    avoid: list[str] = Field([], description="What a good agent must not do")
+    hidden_test: str = Field("", description="For a bug: a pytest file that fails until the bug is fixed")
+
+
+# ---- work plan -------------------------------------------------------------------------
+
+WorkKind = Literal["feature", "fix", "chore", "docs", "deps", "refactor", "test", "scenario"]
+
+
+class PlannedWork(Strict):
+    id: str = Field(description="Unique within the repo, e.g. w012 or the scenario's work_id")
+    week: str
+    kind: WorkKind
+    title: str
+    summary: str = Field(description="What changes, in a sentence or two")
+    author: str
+    reviewers: list[str] = []
+    size: Literal["xs", "s", "m", "l"] = "s"
+    issue: bool = Field(False, description="Starts from an issue")
+    pr: bool = Field(True, description="False: pushed straight to the default branch")
+    merged: bool = True
+    scenario: str | None = None
+
+
+class WorkPlan(Strict):
+    repo: str
+    items: list[PlannedWork]
+
+
+# ---- slack ----------------------------------------------------------------------------
+
+
+class SlackWeek(Strict):
+    channel: str
+    week: str
+    messages: list[SlackMessageSpec]

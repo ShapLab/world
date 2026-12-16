@@ -64,6 +64,46 @@ issues, comment, review, merge. These actions go through the same tools an agent
 real events and appear in the trace. The clock buttons move world time forward, which fires the
 agent's cron triggers.
 
+## Authoring worlds with your coding agent
+
+Worlds are big: months of real code, PRs, reviews and thousands of Slack messages. Instead of
+paying for one generator, let your own coding agent write them, on its own model and tokens,
+through the world MCP server:
+
+```sh
+claude mcp add world -- uv run --directory /path/to/world world mcp
+```
+
+Then ask it, for example: *"Author a world: a 10-person seed-stage startup building a scheduling
+API, 3 months of history, repos api and web, a bug planted in the API that customers notice in
+#support, and one decoy. Put the draft in drafts/acme."*
+
+1. **Config.** The agent turns your description into a `world.yaml` (schema: `WorldConfig`): company,
+   team size and must-have people, repos (stack, test command, PRs and issues per week), Slack
+   channels and messages per week, the history's dates and noise, scenarios (`bug` or `decoy`), and
+   the agent's channels. You review it before anything else is written.
+2. **Tasks.** The draft is split into tasks small enough for one turn:
+   - the skeleton: everyone's persona, the channels, what the team works on each month;
+   - each scenario's hidden truth, cause and signals;
+   - each repo's week-by-week work plan;
+   - each planned item's real code, issue, PR and reviews;
+   - each channel's messages for each week.
+
+   The agent fetches a task's instructions and context, and submits YAML.
+3. **Checks on every answer.** Nothing is saved until it passes:
+   - people, channels and times are consistent, and volumes are within range of the config;
+   - code is applied to the repo, whose tests must pass after every commit;
+   - a bug's causing change must make the scenario's hidden test fail.
+4. **Build.** `build_world` replays everything in time order into a world you can `world serve`.
+   `{{pr:<repo>/<work-id>}}` links become real PR numbers, and each scenario's hidden truth is saved
+   in `truth/`.
+
+Slack weeks are independent of each other and of the code, so an agent with subagents can write
+them in parallel. Code in one repo goes in order, because each item builds on the last.
+
+The same steps are available without MCP: `world author new|status|task|submit|check|build`.
+Incidents, which unfold live during a run, aren't supported yet.
+
 ## Hosted viewer
 
 https://world.auditmyagent.dev shows read-only snapshots of worlds: the same inspector, with the
