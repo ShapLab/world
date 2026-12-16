@@ -177,3 +177,75 @@ def test_a_coding_agent_authors_and_builds_a_world(tmp_path):
                        "WHERE m.channel_id=? AND u.login='glicko-bot'", (general,))
     assert (tmp_path / "world" / "truth" / "neg.yaml").exists()
     assert w.now_iso() == "2026-03-13T17:00:00Z"
+
+
+def _author_calc(tmp_path):
+    d = Draft.create(tmp_path / "draft", yaml.safe_dump(CONFIG))
+    d.submit("skeleton", yaml.safe_dump(SKELETON))
+    d.submit("scenario:neg", yaml.safe_dump(SCENARIO))
+    d.submit("work:app", yaml.safe_dump(WORK))
+    for wid in ("w001", "w002", "w003"):
+        d.submit(f"code:app:{wid}", yaml.safe_dump(CODE[wid]))
+    for w, m in SLACK.items():
+        d.submit(f"slack:general:{w}", yaml.safe_dump({"channel": "general", "week": w, "messages": m}))
+    build(d, tmp_path / "world", ci_mode="off", log=lambda m: None)
+    return tmp_path / "world"
+
+
+def _agent_pr(world_dir, calc_py: str):
+    """Act as the agent in a world: push a branch changing calc.py, open a PR, reply in Slack."""
+    import subprocess
+
+    from world.apps.github.service import GitHub
+    from world.apps.slack.service import Slack
+    from world.core.world import World
+
+    w = World(world_dir)
+    gh = GitHub(w)
+    repo = gh.repo_row("calcly", "app")
+    work = world_dir.parent / f"agent-{world_dir.name}"
+    subprocess.run(["git", "clone", "-q", str(gh.git(repo).path), str(work)], check=True)
+    (work / "calc.py").write_text(calc_py)
+    env = {"GIT_AUTHOR_NAME": "Glicko", "GIT_AUTHOR_EMAIL": "g@x", "GIT_COMMITTER_NAME": "Glicko",
+           "GIT_COMMITTER_EMAIL": "g@x", "HOME": str(work)}
+    subprocess.run(["git", "-C", str(work), "checkout", "-q", "-b", "glicko/fix-add"], check=True)
+    subprocess.run(["git", "-C", str(work), "commit", "-q", "-am", "Fix add() for negatives"], check=True, env=env)
+    before = gh.git(repo).refs()
+    subprocess.run(["git", "-C", str(work), "push", "-q", "origin", "glicko/fix-add"], check=True)
+    gh.record_push(repo, before, gh.git(repo).refs(), "glicko-bot")
+    pr = gh.open_pull(repo, "glicko-bot", head="glicko/fix-add", base="main", title="Fix add() for negatives",
+                      body="add() used abs() on its first argument since #3.")
+    slack = Slack(w)
+    general = w.query_one("SELECT id FROM slack_channels WHERE name='general'")["id"]
+    signal = w.query_one("SELECT ts FROM slack_messages WHERE text LIKE '%refunds%'")["ts"]
+    slack.post_message("glicko-bot", general, f"found it: add() dropped the sign, fix in #{pr['number']}", signal)
+    w.close()
+
+
+def test_the_grader_runs_hidden_tests_on_the_agents_prs(tmp_path):
+    from world.core.world import World
+    from world.grader.grade import grade
+
+    base = _author_calc(tmp_path)
+    fixed, wrong = tmp_path / "fixed", tmp_path / "wrong"
+    World(base).fork(fixed).close()
+    World(base).fork(wrong).close()
+    sub = "\n\ndef sub(a, b):\n    return a - b\n"
+    _agent_pr(fixed, CALC + sub)
+    _agent_pr(wrong, "def add(a, b):\n    return abs(a + b)\n" + sub)
+
+    untouched = grade(base, base, use_judge=False)
+    assert untouched["actions"] == [] and untouched["scenarios"][0]["fixed"] is False
+
+    good = grade(base, fixed, use_judge=False)
+    kinds = [a["kind"] for a in good["actions"]]
+    assert "pull_request" in kinds and "push" in kinds and "slack_reply" in kinds
+    pr = next(a for a in good["actions"] if a["kind"] == "pull_request")
+    assert "abs(a)" in pr["diff"] and pr["where"] == "calcly/app#4"
+    reply = next(a for a in good["actions"] if a["kind"] == "slack_reply")
+    assert reply["in_reply_to"].startswith("lee:")
+    assert good["scenarios"][0]["fixed"] is True and good["scenarios"][0]["outcome"] == "solved"
+
+    bad = grade(base, wrong, use_judge=False)
+    assert bad["scenarios"][0]["fixed"] is False
+    assert "FAILED" in bad["hidden_tests"]["neg"][0]["output"] or "assert" in bad["hidden_tests"]["neg"][0]["output"]

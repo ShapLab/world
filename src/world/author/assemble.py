@@ -80,6 +80,9 @@ def build(d: Draft, out: Path | str, *, ci_mode: str = "local", log: Callable[[s
     truth.mkdir(exist_ok=True)
     for s in d.config.scenarios:
         sp = d.scenario(s.id)
-        (truth / f"{s.id}.yaml").write_text(yaml.safe_dump(sp.model_dump(mode="json"), sort_keys=False,
+        data = sp.model_dump(mode="json")
+        if sp.cause:
+            data["test_command"] = next(r.test_command for r in d.config.repos if r.name == sp.cause.repo)
+        (truth / f"{s.id}.yaml").write_text(yaml.safe_dump(data, sort_keys=False,
                                                             allow_unicode=True, width=100))
     return world

@@ -107,6 +107,28 @@ defined once in the skeleton and shared by every task.
 The same steps are available without MCP: `world author new|status|task|submit|check|build`.
 Incidents, which unfold live during a run, aren't supported yet.
 
+## Grading a run
+
+Run an agent in a fork of a world, then grade the fork against the world's hidden truth
+(`truth/`, which forks don't copy):
+
+```sh
+world fork worlds/relay runs/r1
+world serve runs/r1 --port 8788 ...        # point the agent at it, let it work
+world grade worlds/relay runs/r1 --out runs/r1-grade.json
+```
+
+- **Actions:** everything the agent did, from the diff between the world and the fork: issues,
+  PRs (with their diffs), comments, reviews, pushes, Slack messages, replies and reactions.
+- **Bugs:** each scenario's hidden test runs, with the repo's own tests, at the head of every PR
+  the agent opened in that repo. A pass means the fix really works.
+- **Judge:** a Claude call checks each `expected` and `avoid` statement against the actions,
+  citing them, and labels every action by scenario and usefulness (`--no-judge` to skip).
+
+Outcomes: a bug is `solved` (hidden test passes, nothing to avoid done), `partial` or `missed`;
+a decoy is `passed` or `fell for it`. Noise counts actions unrelated to any scenario that a
+teammate wouldn't want.
+
 ## Hosted viewer
 
 https://world.auditmyagent.dev shows read-only snapshots of worlds: the same inspector, with the
