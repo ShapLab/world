@@ -13,6 +13,7 @@ the machine is the image.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import io
 import json
@@ -183,16 +184,17 @@ def copied_paths(dockerfile: str) -> list[str]:
         words = line.strip().split(None, 1)
         if len(words) < 2 or words[0].upper() not in ("COPY", "ADD"):
             continue
-        rest = words[1].strip()
-        if rest.startswith("["):
-            args = json.loads(rest)
-        else:
-            args = shlex.split(rest)
-        if any(a.startswith("--from") for a in args):
+        flags, rest = [], words[1].strip()
+        while rest.startswith("--"):  # --chown=, --chmod=, --link, --from=... come before the sources
+            flag, *more = rest.split(None, 1)
+            flags.append(flag)
+            rest = more[0].strip() if more else ""
+        if any(f.startswith("--from") for f in flags):
             continue
-        sources = [a for a in args if not a.startswith("--")][:-1]
+        args = json.loads(rest) if rest.startswith("[") else shlex.split(rest)
+        sources = args[:-1]
         for src in sources:
-            if "://" in src:
+            if "://" in src or src.startswith("<<"):  # URLs and heredocs aren't repo files
                 continue
             src = src.removeprefix("./").rstrip("/")
             paths.append("" if src in ("", ".") else src)
@@ -200,4 +202,11 @@ def copied_paths(dockerfile: str) -> list[str]:
 
 
 def _under(name: str, path: str) -> bool:
-    return path == "" or name == path or name.startswith(path + "/")
+    """Whether repo file ``name`` is ``path``, inside it, or inside what its wildcards match
+    (Docker's matching: ``*``, ``?`` and ``[...]`` never cross a ``/``)."""
+    if path == "":
+        return True
+    if not any(c in path for c in "*?["):
+        return name == path or name.startswith(path + "/")
+    pattern, parts = path.split("/"), name.split("/")
+    return len(parts) >= len(pattern) and all(fnmatch.fnmatchcase(p, q) for p, q in zip(parts, pattern))
