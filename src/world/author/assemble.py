@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import timedelta
 from pathlib import Path
 
 import yaml
@@ -63,7 +62,7 @@ def to_plan(d: Draft) -> HistoryPlan:
     for r in cfg.repos:
         seed = d.seed(r.name)
         if seed:
-            commit = CommitSpec(author=r.seed_author or logins[0], at=cfg.history.start + timedelta(hours=1),
+            commit = CommitSpec(author=r.seed_author or logins[0], at=d.seed_at(r.name),
                                 message=r.seed_message,
                                 files=[FileChange(path=p, content=t) for p, t in seed.items()])
             milestones.append(Milestone(id=f"{r.name}/seed", repo=r.name, summary=r.seed_message,

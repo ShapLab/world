@@ -528,8 +528,12 @@ class Draft:
                         parts += [x.title, x.body]
         return "\n".join(parts)
 
+    def seed_at(self, repo: str) -> datetime | None:
+        """When the seed lands on the default branch (before any planned work), or None without a seed."""
+        return self.config.history.start + timedelta(hours=1) if self.seed(repo) else None
+
     def _last_merge(self, repo: str, before: str) -> datetime | None:
-        wp, last = self.work(repo), None
+        wp, last = self.work(repo), self.seed_at(repo)
         for item in self.ordered(wp):
             if item.id == before:
                 break
