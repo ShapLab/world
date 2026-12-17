@@ -177,7 +177,7 @@ def test_a_coding_agent_authors_and_builds_a_world(tmp_path):
     w = build(Draft(d), tmp_path / "world", ci_mode="local", log=lambda m: None)
     texts = [r["text"] for r in w.query("SELECT text FROM slack_messages ORDER BY ts")]
     assert "subtract is up: #2" in texts  # the issue is #1, the PR #2
-    assert any(t.endswith("/tandem/app/pull/3") or "/calcly/app/pull/3" in t for t in texts)
+    assert any("/github/" in t and "/app/pull/3" in t for t in texts)  # the PR's html_url
     assert "{{" not in "".join(texts)
     pr3 = w.query_one("SELECT body FROM gh_issues WHERE number=3")["body"]
     assert "after #2" in pr3
