@@ -41,18 +41,23 @@ def subscribe(world: World, url: str, user_id: str = "default") -> None:
 
 
 def deliver_pending(world: World, client: httpx.Client | None = None) -> int:
-    subs = world.query("SELECT * FROM webhook_subscriptions")
+    subs = world.query("SELECT * FROM webhook_subscriptions ORDER BY id")
     if not subs:
         return 0
     client = client or httpx.Client(timeout=10)
     sent = 0
     agent = world.agent_login
+    down: set[int] = set()  # subscribers that failed this tick: retry next tick, keep their order
     for ev in world.events(undelivered_only=True):
         audience = ev["scope"].get("audience")
         if audience is not None and agent not in audience:
             world.mark_delivered(ev["id"])  # e.g. a Slack channel the agent isn't in: it never hears of it
             continue
+        has = {r["subscription_id"] for r in world.query(
+            "SELECT subscription_id FROM webhook_deliveries WHERE event_id = ?", (ev["id"],))}
         for s in subs:
+            if s["id"] in has or s["id"] in down:
+                continue
             body = json.dumps(envelope(ev, s["user_id"]))
             try:
                 client.post(s["url"], content=body, headers={
@@ -61,9 +66,17 @@ def deliver_pending(world: World, client: httpx.Client | None = None) -> int:
                     "webhook-timestamp": str(int(time.time())),
                 })
             except httpx.HTTPError:
-                return sent  # agent not reachable; retry next tick, keep order
-        world.mark_delivered(ev["id"])
-        sent += 1
+                down.add(s["id"])
+                continue
+            with world.tx() as c:
+                c.execute("INSERT OR IGNORE INTO webhook_deliveries (subscription_id, event_id) VALUES (?,?)",
+                          (s["id"], ev["id"]))
+            has.add(s["id"])
+        if all(s["id"] in has for s in subs):
+            world.mark_delivered(ev["id"])
+            sent += 1
+        elif len(down) == len(subs):
+            break  # nobody reachable: stop until next tick
     return sent
 
 

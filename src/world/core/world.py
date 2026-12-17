@@ -51,6 +51,13 @@ CREATE TABLE IF NOT EXISTS webhook_subscriptions (
     url TEXT NOT NULL UNIQUE,
     user_id TEXT NOT NULL DEFAULT 'default'
 );
+-- Which subscriber already has which event, so one unreachable URL neither blocks nor
+-- re-sends to the others. An event is delivered_at once every subscriber has it.
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    subscription_id INTEGER NOT NULL,
+    event_id INTEGER NOT NULL,
+    PRIMARY KEY (subscription_id, event_id)
+);
 """
 
 

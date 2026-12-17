@@ -56,3 +56,36 @@ def test_subscribe_over_http(server, tandem):
     r = httpx.post(base + "/world/webhooks", json={"url": "http://agent.local/hook"})
     assert r.status_code == 200, r.text
     assert [s["url"] for s in tandem.query("SELECT url FROM webhook_subscriptions")] == ["http://agent.local/hook"]
+
+
+def test_one_unreachable_subscriber_neither_blocks_nor_duplicates_the_others(tandem):
+    """A stale URL (e.g. carried over by `world fork`) used to stop delivery to everyone after it
+    and re-send the first event to everyone before it on every tick."""
+    got = []
+    dead = {"http://old.local/hook"}
+
+    def handler(req: httpx.Request):
+        if str(req.url) in dead:
+            raise httpx.ConnectError("gone")
+        got.append((str(req.url), json.loads(req.content)["id"]))
+        return httpx.Response(200)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    subscribe(tandem, "http://live.local/hook")
+    subscribe(tandem, "http://old.local/hook")
+    subscribe(tandem, "http://other.local/hook")
+    tb = Toolbox(tandem)
+    for title in ("one", "two"):
+        tb.execute("GITHUB_CREATE_AN_ISSUE", {"owner": "tandem", "repo": "web", "title": title}, "neha")
+    for _ in range(3):
+        deliver_pending(tandem, client)
+
+    ids = sorted({i for _, i in got})
+    assert len(ids) == 2
+    assert sorted(got) == sorted((u, i) for u in ("http://live.local/hook", "http://other.local/hook") for i in ids)
+    assert len(tandem.events(undelivered_only=True)) == 2  # still owed to the dead URL
+
+    dead.clear()
+    assert deliver_pending(tandem, client) == 2
+    assert [i for u, i in got if u == "http://old.local/hook"] == ids  # in order, once each
+    assert len(got) == 6
