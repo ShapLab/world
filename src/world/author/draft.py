@@ -102,6 +102,18 @@ class Draft:
             raise FileExistsError(f"{root} already has a world.yaml")
         cfg = _model(WorldConfig, _parse(config))
         root.mkdir(parents=True, exist_ok=True)
+        for r in cfg.repos:
+            if r.seed:
+                src = Path(r.seed) if Path(r.seed).is_absolute() else root / r.seed
+                if not src.is_dir():
+                    raise Invalid([f"repo {r.name}: seed {r.seed} is not a directory"])
+                dst = root / "seed" / r.name
+                if dst.resolve() != src.resolve():
+                    if dst.exists():
+                        shutil.rmtree(dst)
+                    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(
+                        ".git", "__pycache__", "*.pyc", ".pytest_cache", ".venv", "*.db"))
+                r.seed = f"seed/{r.name}"
         (root / "world.yaml").write_text(_dump(cfg.model_dump(mode="json")))
         return cls(root)
 
@@ -252,6 +264,9 @@ class Draft:
         logins = [p.login for p in sk.people]
         if len(set(logins)) != len(logins):
             errors.append("people: logins must be unique")
+        for r in cfg.repos:
+            if r.seed_author and r.seed_author not in logins:
+                errors.append(f"repo {r.name}: seed_author {r.seed_author} is not one of the people")
         if cfg.agent.login in logins:
             errors.append(f"people: {cfg.agent.login} is the agent, not a person")
         for p in cfg.team.people:
@@ -416,7 +431,7 @@ class Draft:
             if not i.pr and i.merged is False and not i.issue:
                 errors.append(f"{i.id}: unmerged work needs a PR, or an issue for issue-only items")
         ordered = self.ordered(wp)
-        if ordered and (ordered[0].pr or not ordered[0].merged):
+        if ordered and not self.seed(repo) and (ordered[0].pr or not ordered[0].merged):
             errors.append("the first item creates the repo: push it straight to the default branch "
                           "(pr: false, merged: true)")
         for s in cfg.scenarios:
@@ -442,10 +457,28 @@ class Draft:
 
     # ---- code --------------------------------------------------------------------
 
+    def seed(self, repo: str) -> dict[str, str]:
+        """The repo's seed files (its first commit), or {} if it has no seed. Binary files are skipped."""
+        cfg = next((r for r in self.config.repos if r.name == repo), None)
+        if cfg is None or not cfg.seed:
+            return {}
+        if not hasattr(self, "_seeds"):
+            self._seeds: dict[str, dict[str, str]] = {}
+        if repo not in self._seeds:
+            base, files = self.root / cfg.seed, {}
+            for p in sorted(base.rglob("*")):
+                if p.is_file():
+                    try:
+                        files[p.relative_to(base).as_posix()] = p.read_text()
+                    except UnicodeDecodeError:
+                        continue
+            self._seeds[repo] = files
+        return self._seeds[repo]
+
     def snapshot(self, repo: str, *, upto: str | None = None, until: datetime | None = None) -> dict[str, str]:
-        """The repo's default branch, in memory: every merged item before ``upto`` (all if None)
-        that merged before ``until`` (any time if None)."""
-        files: dict[str, str] = {}
+        """The repo's default branch, in memory: its seed, then every merged item before ``upto``
+        (all if None) that merged before ``until`` (any time if None)."""
+        files: dict[str, str] = dict(self.seed(repo))
         wp = self.work(repo)
         for item in self.ordered(wp) if wp else []:
             if item.id == upto:
@@ -481,6 +514,7 @@ class Draft:
         """Everything the company's code and plans name: files, code, branches, commits, PRs, issues."""
         parts: list[str] = []
         for r in self.config.repos:
+            parts += [f"{path}\n{text}" for path, text in self.seed(r.name).items()]
             wp = self.work(r.name)
             for item in wp.items if wp else []:
                 parts += [item.title, item.summary]
@@ -510,6 +544,7 @@ class Draft:
         if isinstance(data, dict):
             data = {"id": f"{repo}/{wid}", "repo": repo, "summary": item.summary,
                     **{k: v for k, v in data.items() if k not in ("id", "repo", "summary")}}
+            data = self._resolve_edits(repo, wid, data)
         m = _model(Milestone, data)
         people, errors, warnings = self._people(), [], []
         lo, hi = week_bounds(item.week)
@@ -576,6 +611,56 @@ class Draft:
                     raise Invalid([f"the scenario's hidden test passes after this change, so the bug isn't "
                                    f"there. It must fail until the bug is fixed:\n{out}"])
         return m, warnings
+
+    def _resolve_edits(self, repo: str, wid: str, data: dict) -> dict:
+        """Turn ``edits`` (exact search and replace) into full file contents.
+
+        A file change may give ``edits: [{old, new}, ...]`` instead of ``content``. Each ``old``
+        must occur exactly once in the file as it stands: the repo before this item, plus the
+        answer's earlier commits and edits.
+        """
+        commits = data.get("commits")
+        if not isinstance(commits, list):
+            return data
+        files = self.snapshot(repo, upto=wid)
+        errors: list[str] = []
+        out = []
+        for ci, c in enumerate(commits):
+            if not isinstance(c, dict) or not isinstance(c.get("files"), list):
+                out.append(c)
+                continue
+            changes = []
+            for fc in c["files"]:
+                if not isinstance(fc, dict) or "edits" not in fc:
+                    if isinstance(fc, dict) and "path" in fc:
+                        if fc.get("content") is None:
+                            files.pop(fc["path"], None)
+                        else:
+                            files[fc["path"]] = fc["content"]
+                    changes.append(fc)
+                    continue
+                path = fc.get("path", "")
+                if "content" in fc:
+                    errors.append(f"commit {ci} {path}: give content or edits, not both")
+                    continue
+                if path not in files:
+                    errors.append(f"commit {ci} {path}: edits need an existing file; give content to create it")
+                    continue
+                text = files[path]
+                for ei, e in enumerate(fc["edits"] or []):
+                    old, new = (e or {}).get("old", ""), (e or {}).get("new", "")
+                    n = text.count(old) if old else 0
+                    if n != 1:
+                        errors.append(f"commit {ci} {path} edit {ei}: old text found {n} times, must be exactly "
+                                      f"once (copy it from the file, with enough lines to be unique)")
+                        continue
+                    text = text.replace(old, new)
+                files[path] = text
+                changes.append({"path": path, "content": text})
+            out.append({**c, "files": changes})
+        if errors:
+            raise Invalid(errors)
+        return {**data, "commits": out}
 
     def _drop_code_after(self, repo: str, wid: str) -> None:
         wp, seen = self.work(repo), False
