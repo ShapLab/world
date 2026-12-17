@@ -85,7 +85,7 @@ def actions(base: World, run: World) -> list[dict[str, Any]]:
     channels = {r["id"]: r for r in run.query("SELECT id, name, kind FROM slack_channels")}
     users = {r["id"]: r["login"] for r in run.query("SELECT id, login FROM slack_users")}
     for row in tables.get("slack_messages", {}).get("added", []):
-        if row["user_id"] not in slack_ids:
+        if row["user_id"] not in slack_ids or row.get("deleted"):
             continue
         ch = channels.get(row["channel_id"])
         name = f"#{ch['name']}" if ch and ch["kind"] != "im" else f"DM {row['channel_id']}"
@@ -150,6 +150,8 @@ def hidden_test(run: World, repo: str, sha: str, test: str, name: str, command: 
                 return False, "timed out"
 
         ok, out = run_(f"{command} {path}")
+        # Run the repo's tests without the hidden one, so an unfixed bug doesn't read as a regression.
+        (work / path).unlink()
         # The repo's own tests catch regressions. Timing-sensitive tests can flake under load, so a
         # failure only counts if it happens twice.
         suite_ok, suite_out = run_(command)
