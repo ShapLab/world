@@ -19,7 +19,9 @@ a file by hand is fine; ``check`` re-validates everything.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -39,6 +41,7 @@ from world.author.models import (
     SlackWeek,
     WorkPlan,
     WorldConfig,
+    hidden_path,
     week_bounds,
 )
 from world.author.outline import unknown_code
@@ -111,8 +114,7 @@ class Draft:
                 if dst.resolve() != src.resolve():
                     if dst.exists():
                         shutil.rmtree(dst)
-                    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(
-                        ".git", "__pycache__", "*.pyc", ".pytest_cache", ".venv", "*.db"))
+                    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*SEED_IGNORE))
                 r.seed = f"seed/{r.name}"
         (root / "world.yaml").write_text(_dump(cfg.model_dump(mode="json")))
         return cls(root)
@@ -598,18 +600,21 @@ class Draft:
         # Apply to a working copy and run the repo's tests after each commit.
         rc = next(r for r in self.config.repos if r.name == repo)
         ws = self.workspace(repo, upto=wid)
+        changed: list[str] = []
         for c in m.commits:
             _apply(ws, c.files)
-            ok, out = run_tests(ws, rc.test_command)
+            changed += [fc.path for fc in c.files if fc.path not in changed]
+            ok, out = run_tests(ws, rc.test_command, changed)
             if not ok:
                 raise Invalid([f"tests fail after commit {c.message.splitlines()[0]!r}:\n{out}"])
         if item.scenario:
             sp = self.scenario(item.scenario)
             if sp and sp.hidden_test:
-                hidden = ws / "tests" / f"test_hidden_{item.scenario.replace('-', '_')}.py"
-                hidden.parent.mkdir(exist_ok=True)
+                rel = hidden_path(rc, item.scenario)
+                hidden = ws / rel
+                hidden.parent.mkdir(parents=True, exist_ok=True)
                 hidden.write_text(sp.hidden_test)
-                ok, out = run_tests(ws, rc.test_command)
+                ok, out = run_tests(ws, f"{rc.test_command} {shlex.quote(rel)}", [*changed, rel])
                 hidden.unlink()
                 if ok:
                     raise Invalid([f"the scenario's hidden test passes after this change, so the bug isn't "
@@ -772,11 +777,22 @@ def _apply(path: Path, files) -> None:
             target.write_text(fc.content)
 
 
-def run_tests(path: Path, command: str) -> tuple[bool, str]:
-    if not (path / "tests").exists():
+# Never part of a seed: VCS data, caches, installed dependencies and build output.
+SEED_IGNORE = (".git", "__pycache__", "*.pyc", ".pytest_cache", ".venv", "*.db", "node_modules", ".next",
+               ".turbo", "dist", "coverage", ".DS_Store")
+TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.(py|go)$|[^/]*\.(test|spec)\.[cm]?[jt]sx?$)")
+
+
+def run_tests(path: Path, command: str, changed: list[str] | None = None) -> tuple[bool, str]:
+    """Run the repo's test command in a working copy. ``changed`` (paths) goes to the command as
+    WORLD_CHANGED_FILES, as CI does, so a big repo can run only the tests a change affects."""
+    if not any(TEST_FILE.search(p.relative_to(path).as_posix()) for p in path.rglob("*") if p.is_file()):
         return True, "no tests yet"
+    env = {**os.environ}
+    if changed:
+        env["WORLD_CHANGED_FILES"] = "\n".join(changed)
     try:
-        p = subprocess.run(command, shell=True, cwd=path, capture_output=True, text=True, timeout=600)
+        p = subprocess.run(command, shell=True, cwd=path, capture_output=True, text=True, timeout=600, env=env)
     except subprocess.TimeoutExpired:
         return False, "tests timed out after 600s"
     out = (p.stdout + p.stderr).strip()

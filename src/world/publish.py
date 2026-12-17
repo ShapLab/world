@@ -48,6 +48,14 @@ def signature(world: World) -> tuple:
     return (row["ev"], row["pending"], row["calls"], world.now_iso())
 
 
+# A repo with more files than this (a large seed) publishes every directory listing, but file
+# contents only for files its history changed. Smaller repos publish everything.
+PUBLISH_ALL_FILES_UP_TO = 1500
+UNPUBLISHED = json.dumps({"type": "file", "path": "", "content": (
+    "This file isn't published: in a repo this large, the viewer has only the files the world's "
+    "history changed.")}, separators=(",", ":")).encode()
+
+
 def collect(world: World) -> dict[str, bytes]:
     """Every inspector API response for this world, by request key."""
     app = FastAPI()
@@ -84,26 +92,33 @@ def collect(world: World) -> dict[str, bytes]:
         for repo in o["repos"]:
             R = f"/github/{repo['full_name']}"
             shas: set[str] = set()
+            touched: set[str] = set()  # files the world's history changed (after the first commit)
             for state in ("open", "closed"):
                 get(f"{R}/items", {"state": state})
             for item in get(f"{R}/items", {"state": "all"})["items"]:
                 d = get(f"{R}/items/{item['number']}")
                 shas.update(x["sha"] for x in d.get("commits", []))
+                touched.update(f["filename"] for f in d.get("files") or [])
             first = get(f"{R}/commits")
             shas.update(x["sha"] for x in first["commits"])
             for b in first["branches"]:
                 shas.update(x["sha"] for x in get(f"{R}/commits", {"ref": b["name"]})["commits"])
             for sha in sorted(shas):
-                get(f"{R}/commit/{sha}", required=False)
-            dirs = [""]
+                commit = get(f"{R}/commit/{sha}", required=False)
+                if commit and commit.get("parents"):
+                    touched.update(f["filename"] for f in commit.get("files") or [])
+            dirs, files = [""], []
             while dirs:
                 path = dirs.pop()
                 t = get(f"{R}/tree", {"path": path})
                 for e in t.get("entries", []):
-                    if e["type"] == "dir":
-                        dirs.append(e["path"])
-                    else:
-                        get(f"{R}/tree", {"path": e["path"]})
+                    (dirs if e["type"] == "dir" else files).append(e["path"])
+            big = len(files) > PUBLISH_ALL_FILES_UP_TO
+            for path in files:
+                if big and path not in touched:
+                    out[key(f"{R}/tree", {"path": path})] = UNPUBLISHED
+                else:
+                    get(f"{R}/tree", {"path": path})
     return out
 
 

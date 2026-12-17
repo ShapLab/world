@@ -199,8 +199,9 @@ class Repo:
             return None
         return self.log(sha, limit=1)[0]
 
-    def diff_files(self, base: str, head: str) -> list[dict]:
-        """Per-file changes between two commits, shaped for GitHub's `files` arrays."""
+    def diff_files(self, base: str, head: str, limit: int = 3000) -> list[dict]:
+        """Per-file changes between two commits, shaped for GitHub's `files` arrays. Like GitHub,
+        only the first ``limit`` files (3000 for a PR, 300 for a commit or a compare)."""
         numstat = self.git("diff", "--numstat", "-M", base, head)
         status = self.git("diff", "--name-status", "-M", base, head)
         stats: dict[str, tuple[int, int]] = {}
@@ -210,7 +211,7 @@ class Repo:
                 name = name.split("\t")[-1]
             stats[name] = (0 if add == "-" else int(add), 0 if rem == "-" else int(rem))
         files = []
-        for line in status.splitlines():
+        for line in status.splitlines()[:limit]:
             parts = line.split("\t")
             code, paths = parts[0], parts[1:]
             filename = paths[-1]

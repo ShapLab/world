@@ -643,7 +643,7 @@ class GitHub:
         files = None
         if with_files:
             parent = c["parents"][0] if c["parents"] else "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-            files = self.git(repo).diff_files(parent, c["sha"])
+            files = self.git(repo).diff_files(parent, c["sha"], limit=300)
         return S.commit(c, full, S.user(au) if au else None, S.user(cu) if cu else None, files)
 
     def get_commit(self, repo: sqlite3.Row, ref: str) -> dict:
@@ -685,7 +685,7 @@ class GitHub:
             "merge_base_commit": self.commit_json(repo, g.commit_info(mb)) if mb else None,
             "base_commit": self.commit_json(repo, g.commit_info(b)),
             "commits": [self.commit_json(repo, c) for c in reversed(ahead)],
-            "files": g.diff_files(mb or b, h),
+            "files": g.diff_files(mb or b, h, limit=300),
             "html_url": S.web(f"{full}/compare/{base}...{head}"),
         }
 

@@ -86,13 +86,13 @@ def server() -> MCPServer:
 
     @mcp.tool()
     def read_repo_file(draft_dir: str, repo: str, path: str = "", before_task: str = "") -> dict:
-        """A file (or, with path "", the file list) of a repo's default branch as the draft has it,
-        optionally as it stands just before a code task (e.g. code:web:w012)."""
+        """A file of a repo's default branch as the draft has it, optionally as it stands just before
+        a code task (e.g. code:web:w012). A path ending in / (or "") lists the files under it."""
         d = _draft(draft_dir)
         upto = before_task.split(":")[-1] if before_task else None
         files = d.snapshot(repo, upto=upto)
-        if not path:
-            return {"files": sorted(files)}
+        if not path or path.endswith("/"):
+            return {"files": sorted(f for f in files if f.startswith(path))}
         if path not in files:
             return {"ok": False, "errors": [f"no file {path}"]}
         return {"path": path, "content": files[path]}
