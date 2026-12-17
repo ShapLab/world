@@ -110,6 +110,21 @@ created. Work items then build on it, changing big files with `edits` (exact sea
 instead of whole contents. Pin CI's environment with a `.world/ci` command in the seed (for
 example `TZ=UTC ...`), so a bug can hide behind it as it would in a real team's CI.
 
+Seeds can be large and in any language (we've sized one on Infisical's 1.2M-line TypeScript
+backend). For those:
+- `focus: [dirs]` on the repo: the folders the team owns. Writers see them in detail (Python and
+  TypeScript outlines) and the rest of the repo as a folder summary.
+- `test_command` and `hidden_test_path` (default `tests/test_hidden_{id}.py`) set how tests run and
+  where a scenario's hidden test goes; the command gets the test's path as its last argument.
+- Everything that runs tests (draft checks, CI, the grader) sets `WORLD_CHANGED_FILES`: the paths
+  the change touches, one per line, unset when everything should run. A repo's command can use it
+  to run only the affected tests (e.g. `vitest related`).
+- A `.world/Dockerfile` in the repo sets CI's Daytona image. Only the files it COPYs are sent, and
+  the image is named after their hash, so it's built once and reused until they change. Build
+  output and `node_modules` never enter a seed.
+- Publishing a repo of more than 1,500 files uploads every folder listing, but file contents only
+  for files the world's history changed.
+
 The same steps are available without MCP: `world author new|status|task|submit|check|build`.
 Incidents, which unfold live during a run, aren't supported yet.
 
@@ -176,7 +191,8 @@ threads and reactions, on the same timeline as the git history. Mention people a
 - **The GitHub layer in SQLite:** users, issues and PRs (shared numbering), comments, reviews,
   labels, assignees, check runs. "Closes #N" closes the issue on merge. You can't approve your own PR.
 - **CI:** pushes to the default branch and to open PR branches run the repo's tests. The command is
-  `.world/ci` if present, else pytest. Each run gets a fresh **Daytona** sandbox (`--ci daytona`, the
+  `.world/ci` if present, else pytest, in the image `.world/Dockerfile` builds if there is one. Each
+  run gets a fresh **Daytona** sandbox (`--ci daytona`, the
   default when `DAYTONA_API_KEY` is set), or a temp directory (`--ci local`). Results become check runs.
   Sandboxes are deleted after each run, and Daytona deletes them itself after 30 minutes if we crash.
 - **Events:** every change emits a Composio trigger event (`GITHUB_COMMIT_EVENT`,

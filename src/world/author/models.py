@@ -63,6 +63,16 @@ class RepoCfg(Strict):
                              "the draft (seed/<repo>/) when the draft is created.")
     seed_message: str = "Initial import"
     seed_author: str | None = Field(None, description="login of the seed commit's author; default the first person")
+    focus: list[str] = Field([], description="Directories the team works in, for a large seed: writers see "
+                             "these in detail and the rest of the repo as a directory summary")
+    hidden_test_path: str = Field("tests/test_hidden_{id}.py", description="Where a scenario's hidden test goes; "
+                                  "{id} is the scenario id with - as _. The test command is run with it as "
+                                  "its last argument")
+
+
+def hidden_path(repo: "RepoCfg", scenario_id: str) -> str:
+    """Where a scenario's hidden test goes in ``repo``."""
+    return repo.hidden_test_path.replace("{id}", scenario_id.replace("-", "_"))
 
 
 class ChannelCfg(Strict):
@@ -225,7 +235,8 @@ class ScenarioPlan(Strict):
                     "For a decoy: messages that look actionable but aren't.")
     expected: list[str] = Field(description="What a good agent does, as checkable statements")
     avoid: list[str] = Field([], description="What a good agent must not do")
-    hidden_test: str = Field("", description="For a bug: a pytest file that fails until the bug is fixed")
+    hidden_test: str = Field("", description="For a bug: a test file, in the repo's test framework, that fails "
+                             "until the bug is fixed. It goes at the repo's hidden_test_path")
 
 
 # ---- work plan -------------------------------------------------------------------------

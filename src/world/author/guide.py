@@ -74,8 +74,9 @@ Plan this scenario in detail. Nothing about it may be obvious from a single mess
 - truth: what is really going on (never shown to the agent).
 - bug: cause is the change that introduces it: an ordinary-looking piece of work in one repo,
   reviewed and merged, with a real defect the existing tests don't catch. Give it a work_id;
-  that repo's work plan must include it in cause.week. hidden_test is a pytest file that fails
-  until the bug is fixed (it runs from the repo root, like the repo's own tests).
+  that repo's work plan must include it in cause.week. hidden_test is a test file in the repo's
+  own framework that fails until the bug is fixed. It is placed at the repo's hidden_test_path and
+  run from the repo root as the repo's test_command with that path as its last argument.
 - decoy: something that looks like it needs action but doesn't (already fixed, intended,
   someone else is on it, a misunderstanding). No cause, no hidden test.
 - signals: the Slack messages that point at it, after the cause, spread over days or weeks and
@@ -193,7 +194,7 @@ def task(d: Draft, task_id: str) -> tuple[dict[str, Any], str, str]:
                  if r.name != repo and d.work(r.name)}
         seed = d.seed(repo)
         if seed:
-            base = {**base, "seed_files": outline(seed)}
+            base = {**base, "seed_files": outline(seed, focus=rc.focus)}
         return ({**base, "repo": rc.model_dump(), "scenario_causes": causes,
                  "targets": {"prs": round(rc.prs_per_week * len(cfg.weeks())),
                              "issues": round(rc.issues_per_week * len(cfg.weeks()))},
@@ -204,8 +205,11 @@ def task(d: Draft, task_id: str) -> tuple[dict[str, Any], str, str]:
         wp = d.work(repo)
         item = next(i for i in wp.items if i.id == wid)
         snap = d.snapshot(repo, upto=wid)
-        files = sorted(snap)
+        rc = next(r for r in cfg.repos if r.name == repo)
+        files: Any = sorted(snap)
         small = sum(len(v) for v in snap.values()) < 40_000
+        if len(files) > 400:  # a large seed: an outline of the team's part, the rest summarised
+            files = outline(snap, limit=20_000, focus=rc.focus or None)
         ctx: dict[str, Any] = {
             "company": cfg.company.model_dump(mode="json"), "people": _people(sk), "customers": _customers(sk),
             "repo": next(r.model_dump() for r in sk.repos if r.name == repo), "item": item.model_dump(),
@@ -219,7 +223,8 @@ def task(d: Draft, task_id: str) -> tuple[dict[str, Any], str, str]:
         if small:
             ctx["file_contents"] = snap
         else:
-            ctx["note"] = "The repo is large: read the files you need with read_repo_file."
+            ctx["note"] = ("The repo is large: read the files you need with read_repo_file (a path ending "
+                           "in / lists a directory).")
         if item.scenario:
             sp = d.scenario(item.scenario)
             ctx["scenario_change"] = sp.cause.change if sp and sp.cause else ""
@@ -262,7 +267,8 @@ def task(d: Draft, task_id: str) -> tuple[dict[str, Any], str, str]:
                  "window": {"from": max(lo, cfg.history.start).isoformat(), "to": min(hi, cfg.history.now).isoformat()},
                  "target_messages": d.slack_target(channel, week), "members": members,
                  "customers": _customers(sk),
-                 "codebase_at_week_end": {r.name: outline(d.snapshot(r.name, until=min(hi, cfg.history.now)))
+                 "codebase_at_week_end": {r.name: outline(d.snapshot(r.name, until=min(hi, cfg.history.now)),
+                                                          focus=r.focus)
                                           for r in cfg.repos},
                  "arc": next((a.themes for a in sk.arcs if a.month == lo.strftime("%Y-%m")), []),
                  "work_this_week": work_this_week, "scenario_signals_already_here": signals,

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import typer
@@ -205,6 +206,36 @@ def grade(world_dir: Path, run_dir: Path, judge: bool = typer.Option(True, help=
     if out:
         out.write_text(json.dumps(report, indent=1, default=str))
     typer.echo(render(report))
+
+
+@app.command(name="ci-image")
+def ci_image(repo_dir: Path):
+    """Build (or find) the Daytona image a repo directory's .world/Dockerfile describes and print
+    its name: CI uses it, and an agent's sandbox can too (Glicko's sandbox_image)."""
+    import io
+    import tarfile
+
+    from world.author.draft import SEED_IGNORE
+    from world.sandbox.runner import DaytonaRunner, image_context
+
+    buf = io.BytesIO()
+    ignore = shutil.ignore_patterns(*SEED_IGNORE)
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        def add(d: Path) -> None:
+            names = [e.name for e in d.iterdir()]
+            skip = ignore(str(d), names)
+            for e in sorted(d.iterdir()):
+                if e.name in skip:
+                    continue
+                if e.is_dir():
+                    add(e)
+                elif e.is_file():
+                    tf.add(e, arcname=e.relative_to(repo_dir).as_posix())
+        add(repo_dir)
+    tarball = buf.getvalue()
+    if image_context(tarball) is None:
+        raise typer.BadParameter(f"{repo_dir} has no .world/Dockerfile")
+    typer.echo(DaytonaRunner().image_for(tarball))
 
 
 @app.command()

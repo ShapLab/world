@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from world.author.draft import Draft, Invalid
+from world.author.models import hidden_path
 from world.generator.plan import (
     CommitSpec,
     Company,
@@ -91,7 +92,9 @@ def build(d: Draft, out: Path | str, *, ci_mode: str = "local", log: Callable[[s
         sp = d.scenario(s.id)
         data = sp.model_dump(mode="json")
         if sp.cause:
-            data["test_command"] = next(r.test_command for r in d.config.repos if r.name == sp.cause.repo)
+            rc = next(r for r in d.config.repos if r.name == sp.cause.repo)
+            data["test_command"] = rc.test_command
+            data["hidden_test_path"] = hidden_path(rc, s.id)
         (truth / f"{s.id}.yaml").write_text(yaml.safe_dump(data, sort_keys=False,
                                                             allow_unicode=True, width=100))
     return world

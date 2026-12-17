@@ -16,6 +16,8 @@ The agent never sees truth/: it stays with the original world, and forks don't c
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import subprocess
 import tempfile
 from datetime import UTC, datetime
@@ -27,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from world.core.diff import diff
 from world.core.world import World
+from world.sandbox.runner import changed_env
 
 DEFAULT_TEST_COMMAND = "uv run --quiet --isolated --with pytest python -m pytest -q -x"
 
@@ -122,6 +125,11 @@ def _git(run: World, repo: str, *args: str) -> str:
     return p.stdout
 
 
+def _default_head(world: World, repo: str) -> str | None:
+    """The world's default-branch commit (before the agent), or None."""
+    return _git(world, repo, "rev-parse", "-q", "--verify", "HEAD").strip() or None
+
+
 def _git_diff(run: World, repo: str, base: str | None, head: str | None, limit: int = 12_000) -> str:
     if not (base and head):
         return ""
@@ -132,24 +140,29 @@ def _git_diff(run: World, repo: str, base: str | None, head: str | None, limit: 
 # ---- hidden tests -----------------------------------------------------------------------
 
 
-def hidden_test(run: World, repo: str, sha: str, test: str, name: str, command: str) -> dict:
-    """Run a scenario's hidden test at a commit, then the repo's own tests (a regression check)."""
+def hidden_test(run: World, repo: str, sha: str, test: str, name: str, command: str,
+                path: str | None = None, base: str | None = None) -> dict:
+    """Run a scenario's hidden test at a commit, then the repo's own tests (a regression check).
+
+    ``base`` (the world's default branch before the agent) lets the suite run as CI does:
+    with WORLD_CHANGED_FILES, the paths the agent changed."""
+    path = path or f"tests/test_hidden_{name.replace('-', '_')}.py"
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "repo"
         subprocess.run(["git", "clone", "-q", str(run.git_dir() / f"{repo}.git"), str(work)], check=True)
         subprocess.run(["git", "-C", str(work), "checkout", "-q", sha], check=True)
-        (work / "tests").mkdir(exist_ok=True)
-        path = f"tests/test_hidden_{name.replace('-', '_')}.py"
+        env = {**os.environ, **(changed_env(work / ".git", sha, base) if base else {})}
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
         (work / path).write_text(test)
 
         def run_(cmd: str) -> tuple[bool, str]:
             try:
-                p = subprocess.run(cmd, shell=True, cwd=work, capture_output=True, text=True, timeout=600)
+                p = subprocess.run(cmd, shell=True, cwd=work, capture_output=True, text=True, timeout=900, env=env)
                 return p.returncode == 0, (p.stdout + p.stderr).strip()
             except subprocess.TimeoutExpired:
                 return False, "timed out"
 
-        ok, out = run_(f"{command} {path}")
+        ok, out = run_(f"{command} {shlex.quote(path)}")
         # Run the repo's tests without the hidden one, so an unfixed bug doesn't read as a regression.
         (work / path).unlink()
         # The repo's own tests catch regressions. Timing-sensitive tests can flake under load, so a
@@ -273,8 +286,10 @@ def grade(world_dir: Path | str, run_dir: Path | str, *, use_judge: bool = True,
         heads = [(a["head_sha"], a["where"]) for a in acts if a["kind"] == "pull_request" and a.get("repo") == full]
         heads += [(a["sha"], a["where"]) for a in acts if a["kind"] == "push" and a.get("repo") == full
                   and a["ref"] in ("refs/heads/main", "refs/heads/master") and a.get("sha")]
+        base_head = _default_head(base, full)
         tests[t["id"]] = [{**hidden_test(run, full, sha, t["hidden_test"], t["id"],
-                                         t.get("test_command") or DEFAULT_TEST_COMMAND), "at": where}
+                                         t.get("test_command") or DEFAULT_TEST_COMMAND,
+                                         t.get("hidden_test_path"), base_head), "at": where}
                           for sha, where in heads]
 
     report: dict[str, Any] = {"world": str(Path(world_dir).resolve()), "run": str(Path(run_dir).resolve()),

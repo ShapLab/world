@@ -1,7 +1,11 @@
 """World CI: runs a repo's tests on pushes and records GitHub check runs.
 
 A repo chooses its command with a ``.world/ci`` file (one shell command).
-Without one, CI installs pytest and runs it.
+Without one, CI installs pytest and runs it. The command gets ``WORLD_CHANGED_FILES``:
+the paths the commit changes (on the default branch) or the branch changes (on a PR),
+one per line, so a big repo can run only the tests they affect. It is unset when
+everything should run. A ``.world/Dockerfile`` sets the Daytona image (see
+``world.sandbox.runner``).
 
 Modes:
   daytona  a fresh Daytona sandbox per run (isolated; needs DAYTONA_API_KEY)
@@ -16,7 +20,7 @@ import tarfile
 import threading
 
 from world.apps.github.service import GitHub
-from world.sandbox.runner import git_archive, make_runner
+from world.sandbox.runner import changed_env, git_archive, make_runner
 
 DEFAULT_COMMANDS = {
     "local": "uv run --quiet --isolated --with pytest python -m pytest -q",
@@ -60,17 +64,20 @@ class CI:
             return  # already tested this commit
         run_id = gh.start_check_run(repo, sha, CHECK_NAME)
         if self.background:
-            t = threading.Thread(target=self._run, args=(gh, repo, sha, run_id), daemon=True)
+            t = threading.Thread(target=self._run, args=(gh, repo, sha, run_id, branch), daemon=True)
             self._threads.append(t)
             t.start()
         else:
-            self._run(gh, repo, sha, run_id)
+            self._run(gh, repo, sha, run_id, branch)
 
-    def _run(self, gh: GitHub, repo, sha: str, run_id: int) -> None:
-        tarball = git_archive(gh.git(repo).path, sha)
+    def _run(self, gh: GitHub, repo, sha: str, run_id: int, branch: str | None = None) -> None:
+        git_dir = gh.git(repo).path
+        tarball = git_archive(git_dir, sha)
         cmd = _custom_command(tarball) or DEFAULT_COMMANDS[self.mode]
+        base = None if branch in (None, repo["default_branch"]) else f"refs/heads/{repo['default_branch']}"
         try:
-            result = self.runner.run(tarball, cmd, TIMEOUT_S)
+            env = changed_env(git_dir, sha, base)
+            result = self.runner.run(tarball, cmd, TIMEOUT_S, env=env)
             ok, out = result.ok, result.output
         except Exception as e:  # sandbox infra failure: report it, don't crash the world
             ok, out = False, f"CI infrastructure error ({self.mode}): {type(e).__name__}: {e}"
