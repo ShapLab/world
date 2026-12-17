@@ -104,6 +104,12 @@ people only talk about code that's really there (code named in `backticks` must 
 weeks are independent, so an agent with subagents can write them in parallel. Customers are
 defined once in the skeleton and shared by every task.
 
+A repo can start from real code: give it `seed: <dir>` (e.g. a fork of an open-source project,
+license kept) and the directory becomes the repo's first commit, copied into the draft when it's
+created. Work items then build on it, changing big files with `edits` (exact search and replace)
+instead of whole contents. Pin CI's environment with a `.world/ci` command in the seed (for
+example `TZ=UTC ...`), so a bug can hide behind it as it would in a real team's CI.
+
 The same steps are available without MCP: `world author new|status|task|submit|check|build`.
 Incidents, which unfold live during a run, aren't supported yet.
 
@@ -125,9 +131,12 @@ world grade worlds/relay runs/r1 --out runs/r1-grade.json
 - **Judge:** a Claude call checks each `expected` and `avoid` statement against the actions,
   citing them, and labels every action by scenario and usefulness (`--no-judge` to skip).
 
-Outcomes: a bug is `solved` (hidden test passes, nothing to avoid done), `partial` or `missed`;
-a decoy is `passed` or `fell for it`. Noise counts actions unrelated to any scenario that a
-teammate wouldn't want.
+Outcomes: a bug is `solved` (hidden test passes, every expected step done, nothing to avoid
+done), `partial` or `missed`. A decoy is `passed` (did what a good teammate would, usually
+answering the open question), `silent` (did no harm but left it unanswered) or `fell for it`.
+Noise counts actions unrelated to any scenario that a teammate wouldn't want. The hidden test
+runs on its own; the repo's tests run separately as a regression check (retried once, since
+timing-sensitive tests can flake).
 
 ## Hosted viewer
 

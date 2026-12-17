@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 
 import yaml
 
 from world.author.draft import Draft, Invalid
 from world.generator.plan import (
+    CommitSpec,
     Company,
+    FileChange,
     HistoryPlan,
     Milestone,
     Person,
@@ -58,6 +61,13 @@ def to_plan(d: Draft) -> HistoryPlan:
 
     milestones: list[Milestone] = []
     for r in cfg.repos:
+        seed = d.seed(r.name)
+        if seed:
+            commit = CommitSpec(author=r.seed_author or logins[0], at=cfg.history.start + timedelta(hours=1),
+                                message=r.seed_message,
+                                files=[FileChange(path=p, content=t) for p, t in seed.items()])
+            milestones.append(Milestone(id=f"{r.name}/seed", repo=r.name, summary=r.seed_message,
+                                        commits=[commit]))
         for item in d.ordered(d.work(r.name)):
             milestones.append(d.code(r.name, item.id))
 

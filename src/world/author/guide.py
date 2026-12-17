@@ -90,7 +90,9 @@ WORK = """\
 Plan every piece of work in this repo over the whole history, week by week. This is the repo's
 real activity: features from the monthly arcs, plus the fixes, chores, docs, dependency bumps,
 refactors and tests a team ships alongside.
-- The first item creates the repo (pr: false, merged: true) in the first week.
+- The first item creates the repo (pr: false, merged: true) in the first week, unless the repo
+  has a seed (`seed_files` in the context): then its code already exists from the first commit,
+  and every item builds on it.
 - Volume: about prs_per_week PRs and issues_per_week issues per week, unevenly spread.
 - Authors follow ownership; reviewers are teammates. Sizes are mostly xs/s.
 - Some PRs stay open or are abandoned (merged: false). Some issues have no PR (issue: true,
@@ -102,8 +104,13 @@ refactors and tests a team ships alongside.
 CODE = """\
 Write this planned item for real: its issue (if any), commits with full file contents, and PR
 (if any) with review comments and merge.
-- Files are written with exactly the content you give (whole file, not a diff); null deletes.
-  Only list files the commit changes. Read existing files with `read_repo_file` first.
+- If the repo has a seed (imported code), work with it as the team would: change it with small
+  `edits`, keep its style, and don't rewrite or reformat it.
+- Each changed file gives either `content` (the whole new file; null deletes) or `edits`: a
+  list of {old, new} exact replacements, where each `old` occurs exactly once in the file as
+  it stands (copy it from the file, with enough surrounding lines to be unique). Prefer edits
+  for small changes to big files. Only list files the commit changes. Read existing files with
+  `read_repo_file` first.
 - The repo's tests run after every commit and must pass. Add or update tests where a real
   engineer would.
 - If this item causes a scenario's bug: write exactly the change described, so the existing
@@ -184,6 +191,9 @@ def task(d: Draft, task_id: str) -> tuple[dict[str, Any], str, str]:
                 causes.append({"scenario": s.id, **sp.cause.model_dump()})
         other = {r.name: [i.title for i in d.work(r.name).items][:60] for r in cfg.repos
                  if r.name != repo and d.work(r.name)}
+        seed = d.seed(repo)
+        if seed:
+            base = {**base, "seed_files": outline(seed)}
         return ({**base, "repo": rc.model_dump(), "scenario_causes": causes,
                  "targets": {"prs": round(rc.prs_per_week * len(cfg.weeks())),
                              "issues": round(rc.issues_per_week * len(cfg.weeks()))},

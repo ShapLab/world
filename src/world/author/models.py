@@ -58,6 +58,11 @@ class RepoCfg(Strict):
     test_command: str = "uv run --quiet --isolated --with pytest python -m pytest -q -x"
     prs_per_week: float = Field(4, ge=0, le=60)
     issues_per_week: float = Field(2, ge=0, le=60, description="Issues opened, linked to a PR or not")
+    seed: str | None = Field(None, description="A directory whose files are the repo's first commit, e.g. a fork "
+                             "of an open-source project. Absolute, or relative to the draft. It is copied into "
+                             "the draft (seed/<repo>/) when the draft is created.")
+    seed_message: str = "Initial import"
+    seed_author: str | None = Field(None, description="login of the seed commit's author; default the first person")
 
 
 class ChannelCfg(Strict):

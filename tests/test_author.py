@@ -136,12 +136,21 @@ def test_a_coding_agent_authors_and_builds_a_world(tmp_path):
         assert call(srv, "submit_task", draft_dir=d, task_id=f"code:app:{wid}", answer_yaml=yaml.safe_dump(CODE[wid]))["ok"]
     assert "sub" in call(srv, "read_repo_file", draft_dir=d, repo="app", path="calc.py")["content"]
 
+    # Small changes to big files can be edits instead of whole files.
+    bad_edit = {**CODE["w003"], "commits": [{**CODE["w003"]["commits"][0], "files": [
+        {"path": "calc.py", "edits": [{"old": "return a * b", "new": "return a"}]}]}]}
+    r = call(srv, "submit_task", draft_dir=d, task_id="code:app:w003", answer_yaml=yaml.safe_dump(bad_edit))
+    assert not r["ok"] and "found 0 times" in r["errors"][0]
+
     # The scenario's change must really break the hidden test.
     harmless = json.loads(json.dumps(CODE["w003"]))
     harmless["commits"][0]["files"][0]["content"] = CALC + "\n\ndef sub(a, b):\n    return a - b\n"
     r = call(srv, "submit_task", draft_dir=d, task_id="code:app:w003", answer_yaml=yaml.safe_dump(harmless))
     assert not r["ok"] and "hidden test passes" in r["errors"][0]
-    assert call(srv, "submit_task", draft_dir=d, task_id="code:app:w003", answer_yaml=yaml.safe_dump(CODE["w003"]))["ok"]
+    as_edit = {**CODE["w003"], "commits": [{**CODE["w003"]["commits"][0], "files": [
+        {"path": "calc.py", "edits": [{"old": "    return a + b", "new": "    return abs(a) + b"}]}]}]}
+    assert call(srv, "submit_task", draft_dir=d, task_id="code:app:w003", answer_yaml=yaml.safe_dump(as_edit))["ok"]
+    assert "abs(a) + b" in call(srv, "read_repo_file", draft_dir=d, repo="app", path="calc.py")["content"]
 
     w10 = call(srv, "get_task", draft_dir=d, task_id="slack:general:2026-W10")["context"]
     assert "def sub(a, b)" in w10["codebase_at_week_end"]["app"]
@@ -249,3 +258,20 @@ def test_the_grader_runs_hidden_tests_on_the_agents_prs(tmp_path):
     bad = grade(base, wrong, use_judge=False)
     assert bad["scenarios"][0]["fixed"] is False
     assert "FAILED" in bad["hidden_tests"]["neg"][0]["output"] or "assert" in bad["hidden_tests"]["neg"][0]["output"]
+
+
+def test_a_repo_can_start_from_a_seed(tmp_path):
+    seed = tmp_path / "upstream"
+    (seed / "lib").mkdir(parents=True)
+    (seed / "lib" / "core.py").write_text("def answer():\n    return 42\n")
+    (seed / "lib" / "__pycache__").mkdir()
+    (seed / "lib" / "__pycache__" / "x.pyc").write_bytes(b"\0")
+    cfg = yaml.safe_load(yaml.safe_dump(CONFIG))
+    cfg["repos"][0]["seed"] = str(seed)
+    d = Draft.create(tmp_path / "draft", cfg)
+    assert d.config.repos[0].seed == "seed/app"
+    assert (tmp_path / "draft" / "seed" / "app" / "lib" / "core.py").exists()
+    assert not (tmp_path / "draft" / "seed" / "app" / "lib" / "__pycache__").exists()
+    repo = d.config.repos[0].name
+    assert d.snapshot(repo) == {"lib/core.py": "def answer():\n    return 42\n"}
+    assert "def answer" in d.corpus()
