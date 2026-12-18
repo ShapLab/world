@@ -9,7 +9,8 @@ import yaml
 from tests.test_author import CONFIG
 from tests.test_tasks import _draft
 from world.author.draft import Draft, Invalid
-from world.author.recipe import apply_hunks, export, hunks, import_recipe
+from world.author.models import SeedGit
+from world.author.recipe import apply_hunks, export, fetch_seed, hunks, import_recipe
 
 
 def _same_draft(a: Draft, b: Draft) -> None:
@@ -85,3 +86,31 @@ def test_a_recipe_cannot_put_its_seed_outside_the_draft(tmp_path):
     with pytest.raises(Invalid):
         import_recipe(recipe, tmp_path / "back")
     assert not (tmp_path / "elsewhere").exists()
+
+
+def test_symlinks_out_of_an_upstream_or_a_recipe_are_not_followed(tmp_path):
+    outside = tmp_path / "importer-only.txt"
+    outside.write_text("the importer's own file\n")
+    up = tmp_path / "upstream"
+    (up / "backend").mkdir(parents=True)
+    (up / "backend" / "core.py").write_text("x = 1\n")
+    (up / "backend" / "same.py").symlink_to("core.py")  # stays inside: copied as a file
+    (up / "backend" / "leak.txt").symlink_to(outside)
+    (up / "elsewhere").symlink_to(tmp_path)
+    git = lambda *a: subprocess.run(["git", "-C", str(up), *a], check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.name=u", "-c", "user.email=u@x", "commit", "-qm", "upstream")
+    commit = git("rev-parse", "HEAD").stdout.decode().strip()
+
+    fetch_seed(SeedGit(url=str(up), commit=commit, path="backend"), tmp_path / "seed")
+    assert sorted(p.name for p in (tmp_path / "seed").iterdir()) == ["core.py", "same.py"]
+    assert (tmp_path / "seed" / "same.py").read_text() == "x = 1\n"
+    with pytest.raises(Invalid):
+        fetch_seed(SeedGit(url=str(up), commit=commit, path="elsewhere"), tmp_path / "seed2")
+
+    recipe = tmp_path / "recipe"
+    recipe.mkdir()
+    (recipe / "world.yaml").symlink_to(outside)
+    with pytest.raises(Invalid):
+        import_recipe(recipe, tmp_path / "back")
