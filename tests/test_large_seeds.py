@@ -42,6 +42,18 @@ def test_ci_image_is_named_by_what_the_dockerfile_copies():
     assert image_context(_tar({"src/app.ts": "x"})) is None
 
 
+def test_ci_image_follows_wildcards_flags_before_json_and_heredocs():
+    df = ("FROM node:24\nCOPY package*.json ./\nCOPY --chown=node:node [\"scripts/a.sh\", \"/s/\"]\n"
+          "COPY <<EOF /etc/x\nhi\nEOF\n")
+    assert copied_paths(df) == ["package*.json", "scripts/a.sh"]
+    repo = {".world/Dockerfile": df, "package.json": "{}", "package-lock.json": "{}", "scripts/a.sh": "",
+            "sub/package.json": "{}", "src/app.ts": ""}
+    name, ctx = image_context(_tar(repo))
+    with tarfile.open(fileobj=io.BytesIO(ctx)) as tf:  # * doesn't cross a / (as in Docker)
+        assert sorted(tf.getnames()) == [".world/Dockerfile", "package-lock.json", "package.json", "scripts/a.sh"]
+    assert image_context(_tar({**repo, "package-lock.json": "{\"v\": 2}"}))[0] != name
+
+
 def test_ci_tells_the_command_what_changed(tandem):
     gh = Toolbox(tandem).github
     ci = CI("local").attach(gh)
