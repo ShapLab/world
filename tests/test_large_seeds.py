@@ -61,6 +61,23 @@ def test_ci_tells_the_command_what_changed(tandem):
     assert run["output"]["text"].strip() == "a.txt,b.txt"  # the whole branch, not just the last commit
 
 
+def test_ci_on_main_sees_every_commit_a_merge_brings_in(tandem):
+    gh = Toolbox(tandem).github
+    ci = CI("local").attach(gh)
+    repo = gh.repo_row("tandem", "web")
+    ci_cmd = b'printf "%s" "${WORLD_CHANGED_FILES-ALL}" | tr "\\n" "," ; exit 1'
+    gh.put_file(repo, "sam", path=".world/ci", content=ci_cmd, message="ci prints changes")
+    gh.create_ref(repo, "sam", "refs/heads/two", gh.resolve(repo, "main"))
+    gh.put_file(repo, "sam", path="a.txt", content=b"a", message="a", branch="two")
+    gh.put_file(repo, "sam", path="b.txt", content=b"b", message="b", branch="two")
+    pr = gh.open_pull(repo, "sam", head="two", base="main", title="two")
+    gh.put_file(repo, "sam", path="c.txt", content=b"c", message="c")  # main moves, so the rebase makes new commits
+    gh.merge_pull(repo, pr["number"], "sam", merge_method="rebase")
+    ci.wait()
+    [run] = gh.list_check_runs(repo, "main")
+    assert run["output"]["text"].strip() == "a.txt,b.txt"  # both rebased commits, not just the tip
+
+
 def test_changed_env_is_empty_for_a_root_commit(tmp_path):
     git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True,  # noqa: E731
                                     text=True).stdout.strip()
