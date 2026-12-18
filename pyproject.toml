@@ -5,6 +5,7 @@ description = "Simulated company environment for evaluating proactive agents"
 authors = [
     { name = "adityalahiri", email = "adityalahiri13@gmail.com" }
 ]
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.22.0",
