@@ -36,6 +36,26 @@ def _dump(data) -> str:
 # ---- seeds ----------------------------------------------------------------------------------
 
 
+def _escapes(p: Path, root: Path) -> bool:
+    """Whether ``p`` is a symlink that leads outside ``root``. A recipe and its upstream may come from
+    anyone, and copying through such a link would put the importer's own files into the world."""
+    if not p.is_symlink():
+        return False
+    try:
+        return not p.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):  # a symlink loop
+        return True
+
+
+def _inside(root: Path, *patterns: str):
+    """A ``copytree`` ignore: ``patterns``, plus every symlink that leads outside ``root``."""
+    skip = shutil.ignore_patterns(*patterns)
+
+    def ignore(d: str, names: list[str]) -> set[str]:
+        return set(skip(d, names)) | {n for n in names if _escapes(Path(d) / n, root)}
+    return ignore
+
+
 def fetch_seed(spec: SeedGit, dst: Path) -> None:
     """Upstream's ``spec.path`` at ``spec.commit`` into ``dst``, skipping what a seed skips."""
     with tempfile.TemporaryDirectory(prefix="world-seed-") as tmp:
@@ -51,13 +71,23 @@ def fetch_seed(spec: SeedGit, dst: Path) -> None:
         git("fetch", "-q", "--depth", "1", "origin", spec.commit)
         git("checkout", "-q", "FETCH_HEAD")
         src = repo / spec.path if spec.path else repo
-        if not src.is_dir():
+        if not src.is_dir() or not src.resolve().is_relative_to(repo.resolve()):
             raise Invalid([f"{spec.url} at {spec.commit} has no directory {spec.path}"])
-        shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*SEED_IGNORE))
+        shutil.copytree(src, dst, ignore=_inside(repo, *SEED_IGNORE))
 
 
 def _files(root: Path) -> dict[str, bytes]:
-    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*"))
+            if p.is_file() and not _escapes(p, root)}
+
+
+def _copy_part(src: Path, dst: Path, root: Path) -> None:
+    if _escapes(src, root):
+        raise Invalid([f"{src.name} links outside {root}"])
+    if src.is_dir():
+        shutil.copytree(src, dst, ignore=_inside(root))
+    elif src.exists():
+        shutil.copy2(src, dst)
 
 
 def _overlay(rc: RepoCfg, seed: Path, out: Path) -> None:
@@ -173,11 +203,7 @@ def import_recipe(recipe: Path | str, out: Path | str) -> Draft:
         raise Invalid([f"{out} is not empty"])
     out.mkdir(parents=True, exist_ok=True)
     for part in PARTS:
-        src = recipe / part
-        if src.is_dir():
-            shutil.copytree(src, out / part)
-        elif src.exists():
-            shutil.copy2(src, out / part)
+        _copy_part(recipe / part, out / part, recipe)
     d = Draft(out)
     for rc in d.config.repos:
         if rc.seed:
