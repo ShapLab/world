@@ -267,7 +267,8 @@ def load_truth(world_dir: Path) -> list[dict]:
     d = Path(world_dir) / "truth"
     if not d.exists():
         raise FileNotFoundError(f"{d} not found: grade against the original world, not a fork")
-    return [yaml.safe_load(p.read_text()) for p in sorted(d.glob("*.yaml"))]
+    # task.yaml says which task a world is; every other file is a scenario.
+    return [yaml.safe_load(p.read_text()) for p in sorted(d.glob("*.yaml")) if p.name != "task.yaml"]
 
 
 def grade(world_dir: Path | str, run_dir: Path | str, *, use_judge: bool = True,
