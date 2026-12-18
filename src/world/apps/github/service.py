@@ -32,7 +32,7 @@ class NotFound(GitHubError):
         super().__init__(message, 404)
 
 
-PushHook = Callable[["GitHub", sqlite3.Row, str, str], None]  # (gh, repo_row, ref, sha)
+PushHook = Callable[..., None]  # (gh, repo_row, ref, sha, before=None): before is the ref's old sha, if any
 
 
 class GitHub:
@@ -803,7 +803,7 @@ class GitHub:
                 "commits": [c["sha"] for c in new_commits],
             }, pusher, repo, pull_number=pr["number"])
         for hook in self.push_hooks:
-            hook(self, repo, ref, new)
+            hook(self, repo, ref, new, before=old)
 
     def record_push(self, repo: sqlite3.Row, before: dict[str, str], after: dict[str, str], pusher: str) -> None:
         """Called by the git HTTP server after receive-pack, with refs before and after."""
