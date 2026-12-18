@@ -769,6 +769,11 @@ class Draft:
         - A bug's cause merges, and its signals land, before its task launches."""
         cfg, out = self.config, []
         launch = {t.id: t.launch for t in cfg.tasks}
+        owner: dict[str, str | None] = {}  # repo/work_id -> task (None: shared), across every repo
+        for r in cfg.repos:
+            wp = self.work(r.name)
+            for i in wp.items if wp else []:
+                owner[f"{r.name}/{i.id}"] = self.item_task(i)
         for r in cfg.repos:
             wp = self.work(r.name)
             if not wp:
@@ -781,7 +786,7 @@ class Draft:
                     continue
                 own = task_ids[item.id]
                 for kind, repo, wid in PLACEHOLDER.findall(_links(m)):
-                    other = task_ids.get(wid) if repo == r.name else None
+                    other = owner.get(f"{repo}/{wid}")
                     if other is not None and other != own:
                         out.append(f"{r.name}/{item.id} links {repo}/{wid}, which only task {other}'s world has")
                 if own is None:
@@ -797,6 +802,16 @@ class Draft:
                     if hit:
                         out.append(f"{r.name}/{later.id} (shared) rewrites {', '.join(hit[:3])}, which task "
                                    f"{own}'s {item.id} changed: that task's world would lose the change")
+        sk = self.skeleton()
+        for c in sk.channels if sk else []:
+            for w in cfg.weeks():
+                sw = self.slack_week(c.name, w)
+                for m in sw.messages if sw else []:
+                    hits = sorted({owner[f"{repo}/{wid}"] for _, repo, wid in PLACEHOLDER.findall(m.text)
+                                   if owner.get(f"{repo}/{wid}")})
+                    if len(hits) > 1:
+                        out.append(f"#{c.name} {w} message {m.id or m.text[:30]!r} links work of tasks {hits}: "
+                                   f"it can only be in one task's world")
         for t in cfg.tasks:
             for sid in t.scenarios:
                 sp = self.scenario(sid)
