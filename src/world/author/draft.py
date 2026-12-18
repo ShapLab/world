@@ -194,6 +194,15 @@ class Draft:
                     add(f"slack:{ch.name}:{w}", "slack", f"#{ch.name}, week {w}", [*works, *scen_ids, *code])
         return out
 
+    def item_task(self, item: PlannedWork) -> str | None:
+        """The task whose world alone holds this item (None: the shared history every task has)."""
+        return item.task or self.config.task_of(item.scenario)
+
+    def in_view(self, item: PlannedWork, task: str | None) -> bool:
+        """Whether ``item`` is in the world of ``task`` (None: the shared history only)."""
+        own = self.item_task(item)
+        return own is None or own == task
+
     @staticmethod
     def ordered(wp: WorkPlan) -> list[PlannedWork]:
         return sorted(wp.items, key=lambda i: (i.week, wp.items.index(i)))
@@ -395,8 +404,9 @@ class Draft:
                 errors.append(f"cause.repo: unknown repo {sp.cause.repo}")
             elif sp.cause.week not in weeks[1:]:
                 errors.append(f"cause.week: must be one of {weeks[1]}..{weeks[-1]}")
-            if "def test" not in sp.hidden_test:
-                errors.append("hidden_test: a bug needs a pytest test that fails until it is fixed")
+            if not TEST_DEFINITION.search(sp.hidden_test):
+                errors.append("hidden_test: a bug needs a test, in the repo's test framework, that fails until it "
+                              "is fixed")
         elif sp.cause:
             errors.append("cause: only bugs have a cause")
         if not sp.signals:
@@ -432,6 +442,12 @@ class Draft:
                 errors.append(f"{i.id}: unknown author or reviewer")
             if not i.pr and i.merged is False and not i.issue:
                 errors.append(f"{i.id}: unmerged work needs a PR, or an issue for issue-only items")
+            if i.task is not None:
+                if i.task not in {t.id for t in cfg.tasks}:
+                    errors.append(f"{i.id}: no task {i.task}")
+                elif i.scenario and cfg.task_of(i.scenario) != i.task:
+                    errors.append(f"{i.id}: scenario {i.scenario} is in task {cfg.task_of(i.scenario)}, "
+                                  f"not {i.task}")
         ordered = self.ordered(wp)
         if ordered and not self.seed(repo) and (ordered[0].pr or not ordered[0].merged):
             errors.append("the first item creates the repo: push it straight to the default branch "
@@ -477,14 +493,24 @@ class Draft:
             self._seeds[repo] = files
         return self._seeds[repo]
 
-    def snapshot(self, repo: str, *, upto: str | None = None, until: datetime | None = None) -> dict[str, str]:
+    def snapshot(self, repo: str, *, upto: str | None = None, until: datetime | None = None,
+                 task: str | None | type = ...) -> dict[str, str]:
         """The repo's default branch, in memory: its seed, then every merged item before ``upto``
-        (all if None) that merged before ``until`` (any time if None)."""
+        (all if None) that merged before ``until`` (any time if None).
+
+        With tasks, it is one task's view: the shared history plus ``task``'s own items. By default the
+        view of ``upto``'s task, so an item is written against the world it will live in; else the shared
+        history alone."""
         files: dict[str, str] = dict(self.seed(repo))
         wp = self.work(repo)
+        if task is ...:
+            hit = next((i for i in wp.items if i.id == upto), None) if wp and upto else None
+            task = self.item_task(hit) if hit else None
         for item in self.ordered(wp) if wp else []:
             if item.id == upto:
                 break
+            if not self.in_view(item, task):
+                continue
             m = self.code(repo, item.id)
             if m is None:
                 break
@@ -536,9 +562,13 @@ class Draft:
 
     def _last_merge(self, repo: str, before: str) -> datetime | None:
         wp, last = self.work(repo), self.seed_at(repo)
+        hit = next((i for i in wp.items if i.id == before), None)
+        task = self.item_task(hit) if hit else None
         for item in self.ordered(wp):
             if item.id == before:
                 break
+            if not self.in_view(item, task):
+                continue
             m = self.code(repo, item.id)
             if m is None or not item.merged or not m.commits:
                 continue
@@ -577,6 +607,14 @@ class Draft:
         for t in times:
             if not lo <= t < hi + timedelta(days=4):
                 errors.append(f"time {t.isoformat()} is outside week {item.week} (merges may spill a few days)")
+        late = [t for t in times if t > self.config.history.now]
+        if late:
+            errors.append(f"time {max(late).isoformat()} is after the history ends "
+                          f"({self.config.history.now.isoformat()})")
+        weekend = sorted({t.astimezone(self._tz()).date().isoformat() for t in times
+                          if t.astimezone(self._tz()).weekday() >= 5})
+        if weekend:
+            warnings.append(f"times on a weekend ({', '.join(weekend)}): fine for a rare late fix, odd for routine work")
         if m.commits and after and m.commits[0].at <= after:
             errors.append(f"first commit must come after the previous merge into the default branch "
                           f"({after.isoformat()}), so it builds on that code")
@@ -672,9 +710,13 @@ class Draft:
         return {**data, "commits": out}
 
     def _drop_code_after(self, repo: str, wid: str) -> None:
+        """Later items were written against a snapshot holding this one: they must be rewritten. A task's
+        own item is only in that task's snapshots, so the shared items and other tasks' items stay."""
         wp, seen = self.work(repo), False
+        hit = next(i for i in wp.items if i.id == wid)
+        own = self.item_task(hit)
         for item in self.ordered(wp):
-            if seen:
+            if seen and (own is None or self.item_task(item) == own):
                 self.path(f"code:{repo}:{item.id}").unlink(missing_ok=True)
             seen = seen or item.id == wid
 
@@ -718,6 +760,51 @@ class Draft:
 
     # ---- whole-draft report --------------------------------------------------------
 
+    def task_problems(self) -> list[str]:
+        """What would let one task's world leak into another's, or break its scenarios.
+
+        - A planted change must survive: no later shared commit may touch its files (a shared
+          commit holds whole files, so it would silently undo the plant in that task's world).
+        - Shared code (PRs, issues, commits) never links a task's own work: it would dangle elsewhere.
+        - A bug's cause merges, and its signals land, before its task launches."""
+        cfg, out = self.config, []
+        launch = {t.id: t.launch for t in cfg.tasks}
+        for r in cfg.repos:
+            wp = self.work(r.name)
+            if not wp:
+                continue
+            items = self.ordered(wp)
+            task_ids = {i.id: self.item_task(i) for i in items}
+            for n, item in enumerate(items):
+                m = self.code(r.name, item.id) if self.path(f"code:{r.name}:{item.id}").exists() else None
+                if m is None:
+                    continue
+                own = task_ids[item.id]
+                for kind, repo, wid in PLACEHOLDER.findall(_links(m)):
+                    other = task_ids.get(wid) if repo == r.name else None
+                    if other is not None and other != own:
+                        out.append(f"{r.name}/{item.id} links {repo}/{wid}, which only task {other}'s world has")
+                if own is None:
+                    continue
+                if item.merged and m.pr and m.pr.merged_at and item.scenario and m.pr.merged_at > launch[own]:
+                    out.append(f"{r.name}/{item.id} merges after task {own} launches")
+                touched = {fc.path for c in m.commits for fc in c.files}
+                for later in items[n + 1:]:
+                    if task_ids[later.id] is not None:
+                        continue
+                    lm = self.code(r.name, later.id) if self.path(f"code:{r.name}:{later.id}").exists() else None
+                    hit = sorted(touched & {fc.path for c in (lm.commits if lm else []) for fc in c.files})
+                    if hit:
+                        out.append(f"{r.name}/{later.id} (shared) rewrites {', '.join(hit[:3])}, which task "
+                                   f"{own}'s {item.id} changed: that task's world would lose the change")
+        for t in cfg.tasks:
+            for sid in t.scenarios:
+                sp = self.scenario(sid)
+                for sig in sp.signals if sp else []:
+                    if sig.at > t.launch:
+                        out.append(f"scenario {sid}: signal {sig.id} lands after task {t.id} launches")
+        return out
+
     def check(self) -> dict:
         """Re-validate every file and count what the world will hold."""
         problems: list[str] = []
@@ -738,6 +825,8 @@ class Draft:
                 # code was tested on submit; re-running every repo's tests here is `world author build`'s job
             except Invalid as e:
                 problems += [f"{t.id}: {err}" for err in e.errors]
+        if self.config.tasks:
+            problems += self.task_problems()
         ts = self.tasks()
         counts: dict[str, Any] = {"slack_messages": 0, "prs": 0, "issues": 0, "commits": 0}
         per_week: dict[str, int] = {}
@@ -761,6 +850,17 @@ class Draft:
                 "slack_messages_per_week": per_week, "ready_to_build": not problems and remaining == 0}
 
 
+def _links(m: Milestone) -> str:
+    """The text of a milestone that can link other work."""
+    parts = [c.message for c in m.commits]
+    for x in (m.issue, m.pr):
+        if x:
+            parts += [x.title, x.body]
+    if m.pr:
+        parts += [c.body for c in m.pr.comments] + [r.body for r in m.pr.reviews]
+    return "\n".join(parts)
+
+
 def _safe_path(p: str) -> None:
     if ".." in Path(p).parts or Path(p).is_absolute():
         raise Invalid([f"bad path {p}"])
@@ -780,6 +880,8 @@ def _apply(path: Path, files) -> None:
 # Never part of a seed: VCS data, caches, installed dependencies and build output.
 SEED_IGNORE = (".git", "__pycache__", "*.pyc", ".pytest_cache", ".venv", "*.db", "node_modules", ".next",
                ".turbo", "dist", "coverage", ".DS_Store")
+# A test definition in a common framework: pytest, vitest/jest/mocha, Go, Rust.
+TEST_DEFINITION = re.compile(r"def test|\b(?:test|it)(?:\.\w+)?\s*\(|func Test|#\[test\]")
 TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.(py|go)$|[^/]*\.(test|spec)\.[cm]?[jt]sx?$)")
 
 

@@ -162,6 +162,18 @@ def _schema(model) -> dict:
     return model.model_json_schema()
 
 
+def _milestone_schema() -> dict:
+    """Milestone's schema, with the ``edits`` form of a file change the draft also accepts."""
+    s = _schema(Milestone)
+    fc = s["$defs"]["FileChange"]
+    fc["properties"]["edits"] = {
+        "type": "array", "description": "Instead of content: exact replacements, each old occurring once in the file",
+        "items": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}},
+                  "required": ["old", "new"]}}
+    fc["required"] = ["path"]
+    return s
+
+
 def task(d: Draft, task_id: str) -> tuple[dict[str, Any], str, str]:
     cfg: WorldConfig = d.config
     kind, *rest = task_id.split(":")
@@ -218,7 +230,7 @@ def task(d: Draft, task_id: str) -> tuple[dict[str, Any], str, str]:
             "files": files,
             "recent_items": [i.model_dump(include={"id", "week", "kind", "title", "author"})
                              for i in d.ordered(wp) if i.week <= item.week and i.id != wid][-8:],
-            "answer_schema": _schema(Milestone),
+            "answer_schema": _milestone_schema(),
         }
         if small:
             ctx["file_contents"] = snap

@@ -167,12 +167,13 @@ def author_check(draft_dir: Path):
 
 
 @author.command("build")
-def author_build(draft_dir: Path, out: Path, ci: str = typer.Option("local", help="local or off")):
-    """Build a finished draft into a world."""
+def author_build(draft_dir: Path, out: Path, ci: str = typer.Option("local", help="local or off"),
+                 task: str = typer.Option(None, help="For a world with tasks: the task whose world to build")):
+    """Build a finished draft into a world (with tasks: one task's world, cut at its launch)."""
     from world.author.assemble import build
     from world.author.draft import Draft
 
-    w = build(Draft(draft_dir), out, ci_mode=ci, log=lambda m: None)
+    w = build(Draft(draft_dir), out, ci_mode=ci, log=lambda m: None, task=task)
     typer.echo(f"built {w.root} at {w.now_iso()}")
 
 

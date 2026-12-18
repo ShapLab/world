@@ -72,6 +72,8 @@ def build(plan: HistoryPlan, out: Path | str, *, ci_mode: str = "local",
         if plan.slack:
             actions += _slack_actions(plan, slack, len(actions), b.resolve)
         actions.sort()
+        if plan.until is not None:
+            actions = [a for a in actions if a.at < plan.until]
         for a in actions:
             if a.at < world.now():
                 raise BuildError(f"{a.label} at {iso(a.at)} is before the plan start")

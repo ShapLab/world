@@ -103,13 +103,14 @@ def server() -> MCPServer:
         return _draft(draft_dir).check()
 
     @mcp.tool()
-    def build_world(draft_dir: str, out_dir: str, ci: str = "local") -> dict[str, Any]:
-        """Build a finished draft into a world directory, ready for `world serve`. ci: local or off."""
+    def build_world(draft_dir: str, out_dir: str, ci: str = "local", task: str | None = None) -> dict[str, Any]:
+        """Build a finished draft into a world directory, ready for `world serve`. ci: local or off.
+        task: for a world with tasks, the task whose world to build."""
         from world.author.assemble import build
 
         lines: list[str] = []
         try:
-            w = build(_draft(draft_dir), Path(out_dir).expanduser(), ci_mode=ci, log=lines.append)
+            w = build(_draft(draft_dir), Path(out_dir).expanduser(), ci_mode=ci, log=lines.append, task=task)
         except Exception as e:
             return {**_fail(e), "log_tail": lines[-20:]}
         n = w.query_one("SELECT (SELECT COUNT(*) FROM events) AS events, (SELECT COUNT(*) FROM slack_messages) AS msgs")
