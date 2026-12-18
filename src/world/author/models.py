@@ -50,6 +50,13 @@ class TeamCfg(Strict):
     people: list[PersonCfg] = Field([], description="People who must exist; the rest are generated")
 
 
+class SeedGit(Strict):
+    """Where a seed comes from upstream, so a recipe can ship without it."""
+    url: str = Field(description="A git URL, e.g. https://github.com/Infisical/infisical.git")
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$", description="The full commit id")
+    path: str = Field("", description="The directory of the repo that is the seed, e.g. backend; empty for all")
+
+
 class RepoCfg(Strict):
     name: str
     description: str = ""
@@ -61,6 +68,8 @@ class RepoCfg(Strict):
     seed: str | None = Field(None, description="A directory whose files are the repo's first commit, e.g. a fork "
                              "of an open-source project. Absolute, or relative to the draft. It is copied into "
                              "the draft (seed/<repo>/) when the draft is created.")
+    seed_git: SeedGit | None = Field(None, description="The upstream the seed was taken from. Needed to export "
+                                     "a recipe: the seed is left out and rebuilt from here")
     seed_message: str = "Initial import"
     seed_author: str | None = Field(None, description="login of the seed commit's author; default the first person")
     focus: list[str] = Field([], description="Directories the team works in, for a large seed: writers see "

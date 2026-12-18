@@ -177,6 +177,24 @@ def author_build(draft_dir: Path, out: Path, ci: str = typer.Option("local", hel
     typer.echo(f"built {w.root} at {w.now_iso()}")
 
 
+@author.command("export")
+def author_export(draft_dir: Path, out: Path):
+    """Write a draft as a recipe: no upstream seed code, code changes as hunks. Needs seed_git per seeded repo."""
+    from world.author.draft import Draft
+    from world.author.recipe import export
+
+    typer.echo(f"exported {export(Draft(draft_dir), out)}")
+
+
+@author.command("import")
+def author_import(recipe_dir: Path, out: Path):
+    """Rebuild a draft from a recipe, fetching each seed from its upstream."""
+    from world.author.recipe import import_recipe
+
+    d = import_recipe(recipe_dir, out)
+    _out(d.check())
+
+
 @app.command(name="publish")
 def publish_cmd(world_dir: Path, name: str = typer.Option(..., help="Name in the viewer, e.g. tandem"),
                 viewer: str = typer.Option(VIEWER_URL, help="Viewer URL"),
