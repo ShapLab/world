@@ -2,11 +2,13 @@
 
 import subprocess
 
+import pytest
+
 import yaml
 
 from tests.test_author import CONFIG
 from tests.test_tasks import _draft
-from world.author.draft import Draft
+from world.author.draft import Draft, Invalid
 from world.author.recipe import apply_hunks, export, hunks, import_recipe
 
 
@@ -72,3 +74,14 @@ def test_a_seed_comes_back_from_its_upstream_with_the_authors_files(tmp_path):
     back = import_recipe(recipe, tmp_path / "back")
     assert back.snapshot("app") == d.snapshot("app") == {
         "README.md": "# Calcly\n", "lib/core.py": "def answer():\n    return 43\n"}
+
+
+def test_a_recipe_cannot_put_its_seed_outside_the_draft(tmp_path):
+    recipe = tmp_path / "recipe"
+    recipe.mkdir()
+    cfg = {**CONFIG, "repos": [{**CONFIG["repos"][0], "seed": str(tmp_path / "elsewhere"),
+                                "seed_git": {"url": "https://example.invalid/x.git", "commit": "0" * 40}}]}
+    (recipe / "world.yaml").write_text(yaml.safe_dump(cfg))
+    with pytest.raises(Invalid):
+        import_recipe(recipe, tmp_path / "back")
+    assert not (tmp_path / "elsewhere").exists()

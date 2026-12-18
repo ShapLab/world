@@ -41,6 +41,8 @@ def fetch_seed(spec: SeedGit, dst: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="world-seed-") as tmp:
         repo = Path(tmp) / "repo"
         git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+        if spec.path:
+            _safe_path(spec.path)
         repo.mkdir()
         git("init", "-q")
         git("remote", "add", "origin", spec.url)
@@ -179,6 +181,9 @@ def import_recipe(recipe: Path | str, out: Path | str) -> Draft:
     d = Draft(out)
     for rc in d.config.repos:
         if rc.seed:
+            # A recipe may come from anyone: keep its seed inside the draft, where export put it.
+            if rc.seed != f"seed/{rc.name}" or "/" in rc.name or rc.name in ("", ".", ".."):
+                raise Invalid([f"repo {rc.name}: seed must be seed/<repo>, got {rc.seed}"])
             if not rc.seed_git:
                 raise Invalid([f"repo {rc.name}: the recipe has no seed_git"])
             fetch_seed(rc.seed_git, out / rc.seed)
