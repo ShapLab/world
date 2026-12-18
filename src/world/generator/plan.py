@@ -146,6 +146,8 @@ class HistoryPlan(Strict):
     repos: list[RepoSpec]
     start: datetime = Field(description="When the org and repos were created")
     now: datetime = Field(description="Where the clock stands once history is built")
+    until: datetime | None = Field(None, description="Leave out every action from here on: a PR whose merge "
+                                   "falls after it stays open")
     milestones: list[Milestone]
     slack: SlackSpec | None = None
     notes: str = Field("", description="Author notes, e.g. planted problems. Never loaded into the world.")

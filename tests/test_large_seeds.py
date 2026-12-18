@@ -132,3 +132,19 @@ def test_commit_file_lists_stop_at_githubs_limit(tandem):
     root = g.git("rev-list", "--max-parents=0", head).strip()
     assert len(g.diff_files("4b825dc642cb6eb9a060e54bf8d69288fbee4904", root, limit=2)) == 2
 
+
+
+def test_hidden_tests_can_be_in_any_framework():
+    from world.author.draft import TEST_DEFINITION
+
+    for text in ("def test_x():\n    pass", "test(\"a\", () => {})", "  it.each([1])(\"b\", () => {})",
+                 "func TestX(t *testing.T) {}", "#[test]\nfn x() {}"):
+        assert TEST_DEFINITION.search(text), text
+    assert not TEST_DEFINITION.search("export const latest = 1\n")
+
+
+def test_code_task_schema_shows_edits():
+    from world.author.guide import _milestone_schema
+
+    fc = _milestone_schema()["$defs"]["FileChange"]
+    assert "edits" in fc["properties"] and fc["required"] == ["path"]

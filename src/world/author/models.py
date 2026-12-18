@@ -104,6 +104,15 @@ class ScenarioCfg(Strict):
     brief: str = Field(description="What happens, in a few sentences. The author works out the details.")
 
 
+class TaskCfg(Strict):
+    """One evaluation task: the world cut at ``launch``, holding its own scenarios and nobody else's."""
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,40}$")
+    launch: datetime = Field(description="When the agent starts. The task's world is the shared history up to "
+                             "here, plus its own scenarios")
+    scenarios: list[str] = Field(description="Its scenarios: at most two bugs for a sweep to find, plus decoys")
+    note: str = ""
+
+
 class AgentCfg(Strict):
     login: str = "glicko-bot"
     channels: list[str] = Field([], description="Channels the agent is in. Default: all public ones.")
@@ -118,6 +127,10 @@ class WorldConfig(Strict):
     slack: SlackCfg = SlackCfg()
     history: HistoryCfg
     scenarios: list[ScenarioCfg] = []
+    tasks: list[TaskCfg] = Field([], description="Evaluation tasks. Empty: one world at history.now with every "
+                                 "scenario. Otherwise every scenario belongs to exactly one task, and each task "
+                                 "is built on its own: the shared history plus that task's scenarios, cut at its "
+                                 "launch")
     agent: AgentCfg = AgentCfg()
 
     @model_validator(mode="after")
@@ -135,7 +148,35 @@ class WorldConfig(Strict):
                 raise ValueError(f"scenario {s.id}: incidents need the live timeline, which isn't built yet")
         if len({s.id for s in self.scenarios}) != len(self.scenarios):
             raise ValueError("scenario ids must be unique")
+        if self.tasks:
+            kinds = {s.id: s.kind for s in self.scenarios}
+            if len({t.id for t in self.tasks}) != len(self.tasks):
+                raise ValueError("task ids must be unique")
+            seen: dict[str, str] = {}
+            for t in self.tasks:
+                if not self.history.start < t.launch <= self.history.now:
+                    raise ValueError(f"task {t.id}: launch must fall within the history")
+                for sid in t.scenarios:
+                    if sid not in kinds:
+                        raise ValueError(f"task {t.id}: no scenario {sid}")
+                    if sid in seen:
+                        raise ValueError(f"scenario {sid} is in tasks {seen[sid]} and {t.id}")
+                    seen[sid] = t.id
+                if sum(kinds[sid] == "bug" for sid in t.scenarios) > 2:
+                    raise ValueError(f"task {t.id}: at most two bugs a task")
+            if set(seen) != set(kinds):
+                raise ValueError(f"scenarios in no task: {sorted(set(kinds) - set(seen))}")
         return self
+
+    def task(self, tid: str) -> TaskCfg:
+        t = next((t for t in self.tasks if t.id == tid), None)
+        if t is None:
+            raise ValueError(f"no task {tid}; have {[t.id for t in self.tasks]}")
+        return t
+
+    def task_of(self, scenario_id: str | None) -> str | None:
+        """The task a scenario belongs to (None: no tasks, or no scenario)."""
+        return next((t.id for t in self.tasks if scenario_id in t.scenarios), None)
 
     def weeks(self) -> list[str]:
         """ISO weeks the history spans, e.g. 2026-W32."""
@@ -257,6 +298,8 @@ class PlannedWork(Strict):
     pr: bool = Field(True, description="False: pushed straight to the default branch")
     merged: bool = True
     scenario: str | None = None
+    task: str | None = Field(None, description="Only in this task's world, e.g. a decoy's own PR. Items that "
+                             "cause a scenario belong to its task without this")
 
 
 class WorkPlan(Strict):
